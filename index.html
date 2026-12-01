@@ -4,133 +4,161 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Market Cup</title>
-<meta name="description" content="A live stock market challenge. Trade any US stock with practice cash and compete on the leaderboard.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230A2342'/%3E%3Cpath d='M10 8h12v5a6 6 0 0 1-12 0V8Z' fill='%23D4A73F'/%3E%3Crect x='14' y='19' width='4' height='3' fill='%23D4A73F'/%3E%3Crect x='11' y='22' width='10' height='3' rx='1' fill='%23D4A73F'/%3E%3C/svg%3E">
+<meta name="description" content="Trade any US stock with practice money and compete with your class, club or friends.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230A2342'/%3E%3Cpath d='M10 8h12v5a6 6 0 0 1-12 0V8Z' fill='%23D4A73F'/%3E%3Crect x='14' y='19' width='4' height='3' fill='%23D4A73F'/%3E%3Crect x='11' y='22' width='10' height='3' rx='1' fill='%23D4A73F'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,500..900&family=Public+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="mast">
-  <div class="wrap mast-in">
-    <a class="brand" href="#markets" aria-label="Market Cup home">
-      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 5h14v7a7 7 0 0 1-14 0V5Z" fill="#D4A73F"/><path d="M9 8H5v1.5A5 5 0 0 0 10 14.5M23 8h4v1.5a5 5 0 0 1-5 5" fill="none" stroke="#D4A73F" stroke-width="2"/><rect x="14" y="19" width="4" height="4" fill="#D4A73F"/><rect x="10" y="23" width="12" height="4" rx="1" fill="#D4A73F"/></svg>
-      <span class="brand-word">Market <em>Cup</em></span>
-    </a>
-    <nav class="nav" aria-label="Sections">
-      <button type="button" data-view="markets">Markets</button>
-      <button type="button" data-view="portfolio">Portfolio</button>
-      <button type="button" data-view="leaderboard">Leaderboard</button>
-      <button type="button" data-view="contests">Contests</button>
-    </nav>
-    <div class="mast-right">
-      <label class="contest"><span>Contest</span><select id="contest-select" aria-label="Active contest"><option>Loading…</option></select></label>
-      <div class="me" id="account"></div>
-    </div>
-  </div>
-</header>
-<div class="strip"><div class="wrap strip-in" id="strip"><div class="mstat"><span class="dot"></span><span>Loading market…</span></div></div></div>
+<div class="boot" id="boot" aria-live="polite">Loading…</div>
 
-<main class="wrap">
-  <div id="notice" class="notice" hidden role="status"></div>
-
-  <section class="view" id="v-markets" hidden>
-    <div class="head">
-      <div>
-        <h1>Markets</h1>
-        <p class="sub" id="mk-sub">Every stock and ETF listed in the US. Live during market hours, official closing prices after.</p>
+<!-- ============ Login (shown until you sign in) ============ -->
+<section class="login" id="login" hidden>
+  <header class="login-top wrap">
+    <span class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0A2342"/><path d="M10 8h12v5a6 6 0 0 1-12 0V8Z" fill="#D4A73F"/><rect x="14" y="19" width="4" height="3" fill="#D4A73F"/><rect x="11" y="22" width="10" height="3" rx="1" fill="#D4A73F"/></svg><span>Market Cup</span></span>
+  </header>
+  <div class="login-main wrap">
+    <div class="login-card">
+      <h1 id="auth-title">Log in</h1>
+      <p class="muted" id="auth-lede">Trade any US stock with practice money and compete with your class, club or friends.</p>
+      <div class="seg" id="auth-tabs" role="tablist">
+        <button type="button" role="tab" data-mode="in" aria-selected="true">Log in</button>
+        <button type="button" role="tab" data-mode="up" aria-selected="false">Create account</button>
       </div>
+      <form class="form" id="auth-form" novalidate>
+        <label class="field" id="auth-name-row" hidden><span>Trader name</span><input id="auth-name" maxlength="32" autocomplete="nickname" placeholder="What other players see"></label>
+        <label class="field" id="auth-email-row"><span>Email</span><input id="auth-email" type="email" autocomplete="email" inputmode="email"></label>
+        <label class="field" id="auth-pass-row"><span id="auth-pass-label">Password</span><input id="auth-pass" type="password" autocomplete="current-password" minlength="6"></label>
+        <p class="form-msg" id="auth-msg" role="status"></p>
+        <button class="btn btn-primary btn-block" type="submit" id="auth-submit">Log in</button>
+        <button class="linkish" type="button" id="auth-forgot">Forgot your password?</button>
+      </form>
+    </div>
+    <aside class="login-aside">
+      <h2>Markets right now</h2>
+      <p class="muted small" id="login-status"></p>
+      <div class="quote-list" id="login-quotes"></div>
+      <p class="faint small">Practice money only. Prices from Alpaca: live during market hours, official closing prices after.</p>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ App (shown after you sign in) ============ -->
+<div class="app" id="app" hidden>
+  <header class="top">
+    <div class="wrap top-in">
+      <a class="brand" href="#markets"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#132f57"/><path d="M10 8h12v5a6 6 0 0 1-12 0V8Z" fill="#D4A73F"/><rect x="14" y="19" width="4" height="3" fill="#D4A73F"/><rect x="11" y="22" width="10" height="3" rx="1" fill="#D4A73F"/></svg><span>Market Cup</span></a>
       <div class="searchbox">
-        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input id="search" type="search" placeholder="Search any stock or ETF by name or symbol" autocomplete="off" aria-label="Search any stock" role="combobox" aria-expanded="false" aria-controls="results"></label>
+        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input id="search" type="search" placeholder="Search stocks and ETFs" autocomplete="off" aria-label="Search stocks and ETFs" role="combobox" aria-expanded="false" aria-controls="results"></label>
         <div class="results" id="results" role="listbox" hidden></div>
       </div>
+      <nav class="nav" aria-label="Sections">
+        <button type="button" data-view="markets">Markets</button>
+        <button type="button" data-view="portfolio">Portfolio</button>
+        <button type="button" data-view="leaderboard">Leaderboard</button>
+        <button type="button" data-view="contests">Contests</button>
+      </nav>
+      <div class="me" id="account"></div>
     </div>
-    <div class="split">
-      <section class="panel">
-        <header class="panel-h"><h2>Popular stocks</h2><span class="faint small" id="mk-updated"></span></header>
-        <div class="tbl-wrap"><table class="tbl">
-          <thead><tr><th>Symbol</th><th class="r">Last</th><th class="r">Change</th><th class="r">% Change</th><th class="r hide-sm">Day range</th><th class="r"><span hidden>Trade</span></th></tr></thead>
-          <tbody id="mk-body"></tbody>
-        </table></div>
-      </section>
-      <aside class="stack">
-        <section class="panel"><header class="panel-h"><h2>Top gainers</h2><span class="faint small" id="mk-movers-when"></span></header><ol class="list" id="mk-gainers"></ol></section>
-        <section class="panel"><header class="panel-h"><h2>Top losers</h2></header><ol class="list" id="mk-losers"></ol></section>
-        <section class="panel"><header class="panel-h"><h2>Most active</h2><span class="faint small">by volume</span></header><ol class="list" id="mk-actives"></ol></section>
-      </aside>
-    </div>
-  </section>
+  </header>
+  <div class="acct">
+    <div class="wrap acct-in" id="acct"></div>
+  </div>
 
-  <section class="view" id="v-portfolio" hidden><div id="pf-content"></div></section>
-  <section class="view" id="v-leaderboard" hidden><div id="lb-content"></div></section>
+  <main class="wrap">
+    <div id="notice" class="notice" hidden role="status"></div>
 
-  <section class="view" id="v-contests" hidden>
-    <div class="head"><div><h1>Contests</h1><p class="sub">Join a contest to get a fresh practice balance. The highest account value at the final bell wins. You can leave a contest at any time.</p></div></div>
-    <div class="split">
-      <section class="panel" id="ct-panel">
-        <header class="panel-h"><h2>All contests</h2><span class="faint small" id="ct-count"></span></header>
-        <div id="ct-list"></div>
-      </section>
-      <aside class="stack">
+    <section class="view" id="v-markets" hidden>
+      <div class="board" id="mk-index"></div>
+      <div class="split">
         <section class="panel">
-          <header class="panel-h"><h2>Host a contest</h2></header>
-          <div class="panel-b">
-            <form class="form" id="host-form" novalidate>
-              <p class="muted small">Set the rules, then send this site's link to your class, club or office.</p>
-              <label class="field"><span>Contest name</span><input id="h-name" maxlength="60" placeholder="Period 3 Investing Challenge"></label>
-              <label class="field"><span>Description (optional)</span><textarea id="h-desc" rows="2" maxlength="280" placeholder="What players should know"></textarea></label>
-              <div class="row-2">
-                <label class="field"><span>Starting cash</span><select id="h-cash"><option value="10000">$10,000</option><option value="25000">$25,000</option><option value="100000" selected>$100,000</option><option value="1000000">$1,000,000</option></select></label>
-                <label class="field"><span>Fee per trade</span><select id="h-fee"><option value="0" selected>None</option><option value="4.95">$4.95</option><option value="9.95">$9.95</option></select></label>
-              </div>
-              <div class="row-2">
-                <label class="field"><span>Starts</span><input id="h-start" type="date"></label>
-                <label class="field"><span>Ends</span><input id="h-end" type="date"></label>
-              </div>
-              <label class="check"><input id="h-shorts" type="checkbox" checked> Allow short selling</label>
-              <p class="form-msg" id="h-msg"></p>
-              <div><button class="btn btn-primary" type="submit" id="h-submit">Create contest</button></div>
-            </form>
-          </div>
+          <header class="panel-h"><h2>Popular stocks</h2><span class="faint small" id="mk-updated"></span></header>
+          <div class="tbl-wrap"><table class="tbl">
+            <thead><tr><th>Symbol</th><th class="r">Last</th><th class="r hide-xs">Change</th><th class="r">% Change</th><th class="r hide-sm">Day range</th><th class="r hide-xs"><span class="sr">Trade</span></th></tr></thead>
+            <tbody id="mk-body"></tbody>
+          </table></div>
         </section>
+        <aside class="stack">
+          <section class="panel"><header class="panel-h"><h2>Biggest gainers</h2><span class="faint small" id="mk-movers-when"></span></header><ol class="list" id="mk-gainers"></ol></section>
+          <section class="panel"><header class="panel-h"><h2>Biggest losers</h2></header><ol class="list" id="mk-losers"></ol></section>
+          <section class="panel"><header class="panel-h"><h2>Most active</h2><span class="faint small">Shares traded</span></header><ol class="list" id="mk-actives"></ol></section>
+        </aside>
+      </div>
+    </section>
+
+    <section class="view" id="v-portfolio" hidden><div id="pf-content"></div></section>
+    <section class="view" id="v-leaderboard" hidden><div id="lb-content"></div></section>
+
+    <section class="view" id="v-contests" hidden>
+      <div class="page-h"><h1>Contests</h1><p class="muted">Join a contest to get a fresh practice balance. Highest account value when it ends wins. You can leave a contest at any time.</p></div>
+      <div class="split">
         <section class="panel">
-          <header class="panel-h"><h2>Trader name</h2></header>
-          <div class="panel-b">
-            <form class="form" id="name-form" novalidate>
-              <p class="muted small">Shown to other players on the leaderboard.</p>
-              <label class="field"><span>Trader name</span><input id="n-name" maxlength="32" placeholder="Blue Chip Betty"></label>
-              <p class="form-msg" id="n-msg"></p>
-              <div><button class="btn btn-line" type="submit" id="n-submit">Save name</button></div>
-            </form>
-          </div>
+          <header class="panel-h"><h2>All contests</h2><span class="faint small" id="ct-count"></span></header>
+          <div id="ct-list"></div>
         </section>
-      </aside>
-    </div>
-  </section>
-</main>
-<footer class="wrap"><p>Prices from Alpaca. During market hours (9:30 a.m. to 4:00 p.m. ET) prices are live trades on the IEX exchange and can differ by a few cents from other sites. Previous closes, day ranges and prices outside market hours are official closing prices, adjusted for splits. The strip at the top shows the ETFs that track each index (SPY, QQQ, DIA, IWM), not the index levels. Orders fill at the live price during market hours. Practice money only; not investment advice.</p></footer>
+        <aside class="stack">
+          <section class="panel">
+            <header class="panel-h"><h2>Host a contest</h2></header>
+            <div class="panel-b">
+              <form class="form" id="host-form" novalidate>
+                <label class="field"><span>Name</span><input id="h-name" maxlength="60" placeholder="Period 3 Investing Challenge"></label>
+                <label class="field"><span>Description <span class="faint">(optional)</span></span><textarea id="h-desc" rows="2" maxlength="280" placeholder="Rules or a note for players"></textarea></label>
+                <div class="row-2">
+                  <label class="field"><span>Starting cash</span><select id="h-cash"><option value="10000">$10,000</option><option value="25000">$25,000</option><option value="100000" selected>$100,000</option><option value="1000000">$1,000,000</option></select></label>
+                  <label class="field"><span>Fee per trade</span><select id="h-fee"><option value="0" selected>None</option><option value="4.95">$4.95</option><option value="9.95">$9.95</option></select></label>
+                </div>
+                <div class="row-2">
+                  <label class="field"><span>Starts</span><input id="h-start" type="date"></label>
+                  <label class="field"><span>Ends</span><input id="h-end" type="date"></label>
+                </div>
+                <label class="check"><input id="h-shorts" type="checkbox" checked> Allow short selling</label>
+                <p class="form-msg" id="h-msg"></p>
+                <div><button class="btn btn-primary" type="submit" id="h-submit">Create contest</button></div>
+              </form>
+            </div>
+          </section>
+          <section class="panel">
+            <header class="panel-h"><h2>Trader name</h2></header>
+            <div class="panel-b">
+              <form class="form" id="name-form" novalidate>
+                <label class="field"><span>Shown on leaderboards</span><input id="n-name" maxlength="32" placeholder="Blue Chip Betty"></label>
+                <p class="form-msg" id="n-msg"></p>
+                <div><button class="btn btn-line" type="submit" id="n-submit">Save</button></div>
+              </form>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap foot">
+    <span>Practice money only, not investment advice.</span>
+    <button class="linkish" type="button" id="about-data">How prices work</button>
+  </footer>
+</div>
 
 <dialog id="dlg" aria-labelledby="dlg-sym">
   <div class="q-head">
     <div class="q-title">
-      <h2 id="dlg-sym"></h2>
-      <span class="nm" id="dlg-name"></span>
-      <div class="q-price"><span class="big" id="dlg-last"></span><span class="ch" id="dlg-chg"></span><span class="asof" id="dlg-asof"></span></div>
+      <div class="q-name"><h2 id="dlg-sym"></h2><span class="muted" id="dlg-name"></span></div>
+      <div class="q-price"><span class="big" id="dlg-last"></span><span class="ch" id="dlg-chg"></span></div>
+      <div class="faint small" id="dlg-asof"></div>
     </div>
     <button class="x" type="button" id="dlg-close" aria-label="Close">×</button>
   </div>
   <div class="q-body">
     <div class="q-chart">
       <div class="q-tools">
-        <span class="mstat" id="dlg-status" style="border:0;padding:0"><span class="dot"></span><span></span></span>
+        <span class="mstat" id="dlg-status"><span class="dot"></span><span></span></span>
         <div class="tabs" id="dlg-range"><button type="button" data-range="1D">1D</button><button type="button" data-range="1W">1W</button><button type="button" data-range="1M">1M</button><button type="button" data-range="1Y">1Y</button><button type="button" data-range="5Y">5Y</button></div>
       </div>
       <div class="chart" id="dlg-chart"></div>
       <dl class="q-stats" id="dlg-stats"></dl>
     </div>
     <form class="ticket" id="ticket" novalidate>
-      <div class="sides" id="side" role="group" aria-label="Order type">
+      <div class="seg sides" id="side" role="group" aria-label="Order type">
         <button type="button" data-side="buy" aria-pressed="true">Buy</button>
         <button type="button" data-side="sell">Sell</button>
         <button type="button" data-side="short">Short</button>
@@ -142,21 +170,19 @@
       </label>
       <dl class="lines" id="lines"></dl>
       <p class="ticket-msg" id="ticket-msg"></p>
-      <button class="btn btn-primary" type="submit" id="ticket-submit">Buy</button>
+      <button class="btn btn-primary btn-block" type="submit" id="ticket-submit">Buy</button>
     </form>
   </div>
 </dialog>
 
-<dialog id="auth-dlg" aria-labelledby="auth-title">
-  <div class="q-head"><div class="q-title"><h2 id="auth-title" style="font-size:24px">Sign in</h2><span class="nm">Your account keeps your portfolios and standings.</span></div><button class="x" type="button" id="auth-close" aria-label="Close">×</button></div>
-  <form class="auth-b form" id="auth-form" novalidate>
-    <div class="tabs" id="auth-tabs"><button type="button" data-mode="in" aria-pressed="true">Sign in</button><button type="button" data-mode="up">Create account</button></div>
-    <label class="field" id="auth-name-row" hidden><span>Trader name</span><input id="auth-name" maxlength="32" autocomplete="nickname" placeholder="Shown on leaderboards"></label>
-    <label class="field"><span>Email</span><input id="auth-email" type="email" autocomplete="email"></label>
-    <label class="field"><span>Password</span><input id="auth-pass" type="password" autocomplete="current-password" minlength="6"></label>
-    <p class="form-msg" id="auth-msg"></p>
-    <button class="btn btn-primary" type="submit" id="auth-submit">Sign in</button>
-  </form>
+<dialog id="about-dlg" aria-labelledby="about-title">
+  <div class="q-head"><div class="q-title"><h2 id="about-title" style="font-size:20px">How prices work</h2></div><button class="x" type="button" id="about-close" aria-label="Close">×</button></div>
+  <div class="panel-b about">
+    <p><b>During market hours</b> (9:30 a.m. to 4:00 p.m. ET), prices are live trades from the IEX exchange. They can differ by a few cents from other sites, which combine every exchange.</p>
+    <p><b>Outside market hours</b>, prices are the official closing prices. Previous closes and day ranges are official too, adjusted for stock splits.</p>
+    <p><b>The index row</b> shows the ETFs that track each index (SPY, QQQ, DIA, IWM), not the index levels themselves.</p>
+    <p><b>Orders</b> fill right away at the live price, and only while the market is open.</p>
+  </div>
 </dialog>
 <div class="toast" id="toast" hidden role="status"></div>
 
