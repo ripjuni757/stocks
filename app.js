@@ -79,7 +79,7 @@ function buildChart(cfg, W) {
     svg.append(sv('text', { x: pad.l - 8, y: Y(t) + 4, 'text-anchor': 'end' }, cfg.yFmt(t)));
   }
   if (cfg.zero && mn < 0 && mx > 0) svg.append(sv('line', { class: 'zero', x1: pad.l, x2: pad.l + iw, y1: Y(0), y2: Y(0) }));
-  const xi = n <= 1 ? [0] : [0, Math.round((n - 1) / 2), n - 1];
+  const xi = n <= 1 ? [0] : n <= 3 ? [0, n - 1] : [0, Math.round((n - 1) / 2), n - 1];
   xi.forEach((i, k) => svg.append(sv('text', { x: X(i), y: H - 6, 'text-anchor': n <= 1 ? 'middle' : k === 0 ? 'start' : k === xi.length - 1 ? 'end' : 'middle' }, (cfg.xFmt || fmtDate)(cfg.labels[i]))));
   const defs = sv('defs'); svg.append(defs);
   cfg.series.forEach((s, si) => {
@@ -140,7 +140,7 @@ function mountChart(el, cfg) {
 }
 
 
-/* ================= Market Cup live app ================= */
+/* ================= Market Cup ================= */
 const CFG = window.MC_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(CFG.supabaseUrl || '') && !!CFG.supabaseKey && !String(CFG.supabaseKey).startsWith('YOUR');
 const sb = configured && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
@@ -151,18 +151,21 @@ const ET = 'America/New_York';
 const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: ET });
 const etDay = iso => new Date(iso).toLocaleDateString('en-CA', { timeZone: ET });
 const fmtTime = iso => new Date(iso).toLocaleTimeString('en-US', { timeZone: ET, hour: 'numeric', minute: '2-digit' });
-const pfmt = v => (v == null || v === '' || !Number.isFinite(+v)) ? '–' : (Math.abs(+v) > 0 && Math.abs(+v) < 1) ? '$' + (+v).toFixed(4) : usd.format(+v);
+const fmtShort = iso => new Date(iso).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric' });
 const fmtWhen = iso => new Date(iso).toLocaleString('en-US', { timeZone: ET, weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ET';
+const pfmt = v => (v == null || v === '' || !Number.isFinite(+v)) ? '–' : (Math.abs(+v) > 0 && Math.abs(+v) < 1) ? '$' + (+v).toFixed(4) : usd.format(+v);
+const pnum = v => (v == null || !Number.isFinite(+v)) ? '–' : (Math.abs(+v) > 0 && Math.abs(+v) < 1) ? (+v).toFixed(4) : (+v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const arrow = v => v > 1e-9 ? '▲ ' : v < -1e-9 ? '▼ ' : '';
 
 const S = {
-  names: new Map(), user: null, profile: null, view: 'markets', clock: null, ov: null, quotes: new Map(), flash: new Map(), spark: {},
+  names: new Map(), user: null, profile: null, view: 'markets', clock: null, ov: null, quotes: new Map(), flash: new Map(),
   contests: [], mine: new Map(), active: store.get('mc.contest') || '', positions: [], trades: [], snaps: [],
   board: [], boardFor: '', spyDaily: null, notice: '', mkErr: '', lastPoll: null,
   loaded: { contests: false, mine: false, board: false },
   dlg: { sym: null, side: 'buy', range: '1D', bars: null, barsKey: '', barsErr: '' },
 };
 
-/* ---------- Market data API ---------- */
+/* ---------- Market data ---------- */
 async function market(op, params = {}) {
   const r = await fetch(`${FN}/mc-market?${new URLSearchParams({ op, ...params })}`, { headers: { apikey: CFG.supabaseKey } });
   const body = await r.json().catch(() => ({}));
@@ -196,7 +199,7 @@ async function loadNames(syms) {
   missing.forEach(x => S.names.set(x, ''));
   (data || []).forEach(r => S.names.set(r.symbol, r.name));
 }
-// Prices come from the shared database cache, which a server job refreshes every 15 seconds in market hours.
+// Prices come from the shared database cache, refreshed by a server job every 15 seconds in market hours.
 // Only a stock nobody is tracking yet (for example one just searched) triggers a direct server request.
 async function pollQuotes() {
   clearTimeout(quoteTimer);
@@ -237,13 +240,6 @@ async function pollOverview() {
   render();
   setTimeout(pollOverview, 30000);
 }
-async function loadSparks() {
-  await Promise.all(INDEXES.map(async ([sym]) => {
-    try { const r = await market('bars', { symbol: sym, range: '1D' }); S.spark[sym] = (r.bars || []).map(b => b.c); } catch {}
-  }));
-  render();
-  setTimeout(loadSparks, 5 * 60e3);
-}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pollQuotes(); });
 
 /* ---------- Contests & portfolios ---------- */
@@ -251,7 +247,7 @@ const statusLabel = { live: 'Live', upcoming: 'Upcoming', ended: 'Ended' };
 function status(c) { const t = etToday(); return t < c.starts_on ? 'upcoming' : t > c.ends_on ? 'ended' : 'live'; }
 function activeContest() {
   let c = S.contests.find(x => x.id === S.active);
-  if (!c) { c = S.contests.find(x => status(x) === 'live') || S.contests[0] || null; if (c) S.active = c.id; }
+  if (!c) { c = S.contests.find(x => S.mine.has(x.id) && status(x) === 'live') || S.contests.find(x => status(x) === 'live') || S.contests[0] || null; if (c) S.active = c.id; }
   return c;
 }
 async function setActive(id) {
@@ -311,47 +307,49 @@ function summary(p, positions) {
   return { cash, equity, mv, shortLiab, bp: Math.max(0, cash - shortLiab), day, dayPct: equity - day ? day / (equity - day) : 0, ret: equity / start - 1, gain: equity - start, start };
 }
 
-/* ---------- Common UI ---------- */
-function pill(v, txt) { return h('span', { class: 'pill ' + tone(v) }, txt); }
-function symBadge(sym) { return h('div', { class: 'sym-badge', 'aria-hidden': 'true' }, sym.slice(0, 4)); }
+/* ---------- Small UI pieces ---------- */
 function flashCls(sym) { const f = S.flash.get(sym); return f ? ' flash-' + f : ''; }
+const chg = (v, text, cls = '') => h('span', { class: tone(v) + (cls ? ' ' + cls : '') }, arrow(v) ? h('span', { class: 'arw', 'aria-hidden': 'true' }, arrow(v).trim()) : null, (v > 1e-9 ? '+' : v < -1e-9 ? '−' : '') + text);
 let toastT;
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4000); }
-function emptyCard(title, body, action) { return h('div', { class: 'card empty' }, h('h2', null, title), h('p', { class: 'muted' }, body), action || null); }
-function skeleton(hgt = 120) { return h('div', { class: 'card card-pad' }, h('div', { class: 'skel', style: `height:${hgt}px` })); }
-function signInButton(label = 'Sign in to play') { return h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('in') }, label); }
-// "today" while the market is open; otherwise the date of the close the change belongs to, e.g. "on Nov 30".
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4200); }
+function empty(title, body, ...actions) { return h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('h2', null, title), h('p', null, body), actions.length ? h('div', { class: 'actions' }, actions) : null)); }
+function skeleton(rows = 4) { return h('div', { class: 'panel' }, h('div', { class: 'panel-b', style: 'display:grid;gap:12px' }, Array.from({ length: rows }, (_, i) => h('div', { class: 'skel', style: `width:${90 - i * 12}%` })))); }
+function signInBtn(label = 'Sign in to play') { return h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('in') }, label); }
 function sessionLabel(q) {
   if (S.clock?.is_open) return 'today';
-  return q?.time ? 'on ' + new Date(q.time).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric' }) : 'at last close';
+  return q?.time ? 'on ' + fmtShort(q.time) : 'at last close';
 }
 function asOfLabel(t) {
-  if (!t) return '–';
-  const sameDay = etDay(t) === etToday();
-  return (sameDay ? '' : new Date(t).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric' }) + ', ') + fmtTime(t) + ' ET' + (!S.clock?.is_open && fmtTime(t) === '4:00 PM' ? ' (close)' : '');
+  if (!t) return '';
+  const same = etDay(t) === etToday();
+  const closeish = !S.clock?.is_open && fmtTime(t) === '4:00 PM';
+  return (closeish ? 'At close ' : 'As of ') + (same ? '' : fmtShort(t) + ', ') + fmtTime(t) + ' ET';
 }
-function marketStatus(el) {
-  const c = S.clock; const label = el.querySelector('span:last-child');
-  el.classList.toggle('open', !!c?.is_open);
-  label.textContent = !c ? 'Market hours unavailable' : c.is_open ? 'Market open · closes ' + fmtTime(c.next_close) + ' ET' : 'Market closed · opens ' + fmtWhen(c.next_open);
+function marketStatusText() {
+  const c = S.clock;
+  return !c ? 'Market hours unavailable' : c.is_open ? 'Market open · closes ' + fmtTime(c.next_close) + ' ET' : 'Market closed · opens ' + fmtWhen(c.next_open);
+}
+function setStatus(el) { el.classList.toggle('open', !!S.clock?.is_open); el.querySelector('span:last-child').textContent = marketStatusText(); }
+// Two-step destructive button: first click arms it, second click within 4 s runs the action.
+function confirmBtn(label, armedLabel, run, cls = 'btn btn-danger btn-sm') {
+  const b = h('button', { class: cls, type: 'button' }, label);
+  let t = 0;
+  b.addEventListener('click', async () => {
+    if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = armedLabel; t = setTimeout(() => { b.classList.remove('armed'); b.textContent = label; }, 4000); return; }
+    clearTimeout(t); b.disabled = true; await run(b); b.disabled = false; b.classList.remove('armed'); b.textContent = label;
+  });
+  return b;
 }
 
-function renderNotice() {
-  const el = $('#notice'); let msg = '';
-  if (!configured) msg = 'This copy of Market Cup isn’t connected to its database yet. Put the Supabase project URL and publishable key in config.js.';
-  else if (S.notice) msg = S.notice;
-  else if (S.mkErr && !S.quotes.size) msg = S.mkErr;
-  el.hidden = !msg;
-  if (msg) el.replaceChildren(sv('svg', { width: 18, height: 18, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, sv('circle', { cx: 12, cy: 12, r: 10, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }), sv('path', { d: 'M12 7v6M12 16.5v.5', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' })), h('p', null, msg));
-}
-let contestSig = '', accountSig = '';
+/* ---------- Header & strip ---------- */
+let contestSig = '', accountSig = '', stripSig = '';
 function renderHeader() {
   $$('.nav button').forEach(b => b.setAttribute('aria-current', b.dataset.view === S.view ? 'page' : 'false'));
   const act = activeContest();
-  const sig = S.contests.map(c => c.id + c.name).join('|') + '#' + (act?.id || '');
+  const sig = S.contests.map(c => c.id + c.name + S.mine.has(c.id)).join('|') + '#' + (act?.id || '');
   if (sig !== contestSig) {
     contestSig = sig;
-    $('#contest-select').replaceChildren(...(S.contests.length ? S.contests.map(c => h('option', { value: c.id, selected: c.id === act?.id }, c.name)) : [h('option', { value: '' }, S.loaded.contests ? 'No contests yet' : 'Loading…')]));
+    $('#contest-select').replaceChildren(...(S.contests.length ? S.contests.map(c => h('option', { value: c.id, selected: c.id === act?.id }, c.name + (S.mine.has(c.id) ? ' ✓' : ''))) : [h('option', { value: '' }, S.loaded.contests ? 'No contests yet' : 'Loading…')]));
   }
   const name = S.profile?.display_name || S.user?.email || '';
   const asig = (S.user?.id || '') + name;
@@ -359,67 +357,66 @@ function renderHeader() {
     accountSig = asig;
     const box = $('#account');
     if (!configured) box.replaceChildren();
-    else if (!S.user) box.replaceChildren(h('button', { class: 'signin-btn', type: 'button', onclick: () => openAuth('in') }, 'Sign in'));
+    else if (!S.user) box.replaceChildren(h('button', { class: 'signin', type: 'button', onclick: () => openAuth('in') }, 'Sign in'));
     else {
       const menu = h('div', { class: 'menu', hidden: true },
-        h('div', { class: 'muted small', style: 'padding:6px 10px' }, S.user.email || ''),
-        h('button', { type: 'button', onclick: () => { menu.hidden = true; go('contests'); setTimeout(() => $('#n-name').focus(), 50); } }, 'Change trader name'),
+        h('div', { class: 'who' }, S.user.email || ''),
+        h('button', { type: 'button', onclick: () => { menu.hidden = true; go('contests'); setTimeout(() => $('#n-name').focus(), 60); } }, 'Change trader name'),
         h('button', { type: 'button', onclick: async () => { menu.hidden = true; await sb.auth.signOut(); toast('Signed out.'); } }, 'Sign out'));
-      const btn = h('button', { class: 'me-btn', type: 'button', 'aria-haspopup': 'menu', onclick: e => { e.stopPropagation(); menu.hidden = !menu.hidden; } },
-        h('span', { class: 'initial', 'aria-hidden': 'true' }, (name[0] || '?').toUpperCase()), h('span', { class: 'hide-sm' }, name));
-      box.replaceChildren(btn, menu);
+      box.replaceChildren(h('button', { class: 'me-btn', type: 'button', 'aria-haspopup': 'menu', onclick: e => { e.stopPropagation(); menu.hidden = !menu.hidden; } },
+        h('span', { class: 'ini', 'aria-hidden': 'true' }, (name[0] || '?').toUpperCase()), h('span', { class: 'name' }, name)), menu);
     }
   }
 }
 document.addEventListener('click', () => { const m = $('#account .menu'); if (m) m.hidden = true; });
-let tapeSig = '';
-function renderTape() {
-  const syms = [...INDEXES.map(x => x[0]), ...POPULAR].filter(s => S.quotes.has(s));
-  const tape = $('#tape');
-  if (syms.join() !== tapeSig) {
-    tapeSig = syms.join();
-    if (!syms.length) { tape.replaceChildren(h('div', { class: 'tape-empty' }, configured ? 'Loading prices…' : 'Prices appear once the site is connected.')); return; }
-    const items = () => syms.map(s => h('span', { class: 'tape-item', 'data-tape': s }, h('b', null, s), h('span', { 'data-p': '' }), h('span', { 'data-c': '' })));
-    tape.replaceChildren(h('div', { class: 'tape-track' }, items(), items()));
+function renderStrip() {
+  const strip = $('#strip');
+  const sig = INDEXES.map(([s]) => S.quotes.has(s) ? s : '').join();
+  if (sig !== stripSig || !strip.querySelector('.mstat')) {
+    stripSig = sig;
+    strip.replaceChildren(
+      h('div', { class: 'mstat' }, h('span', { class: 'dot' }), h('span', null, '')),
+      ...INDEXES.map(([sym, label]) => h('button', { type: 'button', class: 'sq', 'data-sym': sym, onclick: () => openStock(sym) },
+        h('span', { class: 'nm' }, label), h('span', { class: 'px' }, ''), h('span', { class: 'ch' }, ''))));
   }
-  $$('[data-tape]', tape).forEach(el => {
-    const q = qv(el.dataset.tape); if (!q) return;
-    el.querySelector('[data-p]').textContent = pfmt(q.price);
-    const c = el.querySelector('[data-c]'); c.className = 't-' + tone(q.chg); c.textContent = (q.chg >= 0 ? '▲ ' : '▼ ') + fmtPct(q.chgPct).replace(/^[+−]/, '');
-  });
+  setStatus(strip.querySelector('.mstat'));
+  for (const el of $$('.sq', strip)) {
+    const q = qv(el.dataset.sym);
+    el.querySelector('.px').textContent = q ? el.dataset.sym + ' ' + pnum(q.price) : el.dataset.sym + ' –';
+    const c = el.querySelector('.ch');
+    c.className = 'ch ' + (q ? tone(q.chg) : 'flat');
+    c.textContent = q ? arrow(q.chg) + Math.abs(q.chg).toFixed(2) + ' (' + fmtPct(q.chgPct) + ')' : '';
+  }
+}
+function renderNotice() {
+  const el = $('#notice'); let msg = '';
+  if (!configured) msg = 'This copy of Market Cup isn’t connected to its database yet. Put the Supabase project URL and publishable key in config.js.';
+  else if (S.notice) msg = S.notice;
+  else if (S.mkErr && !S.quotes.size) msg = S.mkErr;
+  el.hidden = !msg;
+  if (msg) el.replaceChildren(sv('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, sv('circle', { cx: 12, cy: 12, r: 10, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }), sv('path', { d: 'M12 7v6M12 16.5v.5', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' })), h('p', null, msg));
 }
 
 /* ---------- Markets ---------- */
 function renderMarkets() {
-  marketStatus($('#mk-status'));
-  $('#mk-updated').textContent = S.lastPoll ? 'Updated ' + S.lastPoll.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
-  const tiles = INDEXES.map(([sym, label]) => {
-    const q = qv(sym);
-    if (!q) return h('div', { class: 'tile' }, h('span', { class: 'eyebrow' }, label), h('div', { class: 'skel', style: 'height:24px;width:70%' }), h('div', { class: 'skel', style: 'height:30px' }));
-    const sp = (S.spark[sym] || []).slice(); if (sp.length) sp.push(q.price);
-    return h('button', { type: 'button', class: 'tile', onclick: () => openStock(sym) },
-      h('div', { class: 'tile-top' }, h('span', { class: 'eyebrow' }, label), pill(q.chg, fmtPct(q.chgPct))),
-      h('div', { class: 'tile-top' }, h('span', { class: 'tile-sym' }, sym), h('span', { class: 'tile-price' + flashCls(sym) }, pfmt(q.price))),
-      h('div', { class: 'muted small' }, fmtSigned(q.chg) + ' ' + sessionLabel(q)),
-      sp.length > 1 ? sparkline(sp, 'tile-spark') : h('div', { style: 'height:36px' }));
-  });
-  $('#mk-tiles').replaceChildren(...tiles);
-
-  const col = (title, list, val) => h('div', null, h('h3', null, title),
-    list.length ? list.map(x => h('button', { type: 'button', class: 'mover', onclick: () => openStock(x.symbol) }, h('b', null, x.symbol), val(x))) : h('p', { class: 'muted small', style: 'padding:8px 18px' }, S.ov ? 'Not available right now.' : 'Loading…'));
-  $('#mk-movers').replaceChildren(
-    col('Top gainers', S.ov?.gainers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, pfmt(x.price)), pill(x.percent_change, fmtPct(x.percent_change / 100)))),
-    col('Top losers', S.ov?.losers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, pfmt(x.price)), pill(x.percent_change, fmtPct(x.percent_change / 100)))),
-    col('Most active', S.ov?.actives || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small muted' }, compact.format(x.volume) + ' sh'), h('span', { class: 'num small' }, pfmt(x.price)), Number.isFinite(x.percent_change) ? pill(x.percent_change, fmtPct(x.percent_change / 100)) : null)));
-
+  $('#mk-updated').textContent = S.lastPoll ? (S.clock?.is_open ? 'Updated ' + S.lastPoll.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : 'Official closing prices') : '';
   const rows = POPULAR.map(qv).filter(Boolean);
-  $('#mk-body').replaceChildren(...(rows.length ? rows.map(q => h('tr', { class: 'row-link', onclick: () => openStock(q.symbol) },
-    h('td', null, h('div', { class: 'sym-cell' }, symBadge(q.symbol), h('div', null, h('b', null, q.symbol), h('span', { class: 'muted' }, q.name)))),
-    h('td', { class: 'r num' + flashCls(q.symbol) }, pfmt(q.price)),
-    h('td', { class: 'r' }, h('span', { class: 'num small t-' + tone(q.chg), style: 'margin-right:8px' }, fmtSigned(q.chg)), pill(q.chg, fmtPct(q.chgPct))),
-    h('td', { class: 'r num small muted hide-sm' }, q.low != null && q.high != null ? pfmt(q.low) + ' – ' + pfmt(q.high) : '–'),
-    h('td', { class: 'r' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: e => { e.stopPropagation(); openStock(q.symbol); } }, 'Trade'))))
-    : Array.from({ length: 6 }, () => h('tr', null, Array.from({ length: 5 }, () => h('td', null, h('div', { class: 'skel' })))))));
+  $('#mk-body').replaceChildren(...(rows.length ? rows.map(q => h('tr', { class: 'link', onclick: () => openStock(q.symbol) },
+    h('td', null, h('span', { class: 'tk' }, q.symbol), h('span', { class: 'nm' }, q.name || ' ')),
+    h('td', { class: 'r px' + flashCls(q.symbol) }, pfmt(q.price)),
+    h('td', { class: 'r' }, chg(q.chg, Math.abs(q.chg).toFixed(2))),
+    h('td', { class: 'r' }, h('span', { class: tone(q.chg) }, fmtPct(q.chgPct))),
+    h('td', { class: 'r hide-sm muted' }, q.low != null && q.high != null ? pnum(q.low) + ' – ' + pnum(q.high) : '–'),
+    h('td', { class: 'r' }, h('button', { type: 'button', class: 'btn btn-line btn-sm', onclick: e => { e.stopPropagation(); openStock(q.symbol); } }, 'Trade'))))
+    : Array.from({ length: 8 }, () => h('tr', null, Array.from({ length: 6 }, () => h('td', null, h('div', { class: 'skel' })))))));
+  const when = S.clock && !S.clock.is_open ? 'last session' : 'today';
+  $('#mk-movers-when').textContent = S.ov ? when : '';
+  const list = (el, items, right) => el.replaceChildren(...(items.length ? items.map(x => h('li', null, h('button', { type: 'button', onclick: () => openStock(x.symbol) },
+    h('span', null, h('b', null, x.symbol)), right(x)))) : [h('li', { class: 'empty-row' }, S.ov ? 'Nothing to show right now.' : 'Loading…')]));
+  const priceAndPct = x => [h('span', { class: 'num muted' }, pfmt(x.price)), h('span', { class: 'num ' + tone(x.percent_change) }, fmtPct(x.percent_change / 100))];
+  list($('#mk-gainers'), S.ov?.gainers || [], priceAndPct);
+  list($('#mk-losers'), S.ov?.losers || [], priceAndPct);
+  list($('#mk-actives'), S.ov?.actives || [], x => [h('span', { class: 'num faint' }, compact.format(x.volume)), h('span', { class: 'num ' + tone(x.percent_change) }, Number.isFinite(x.percent_change) ? fmtPct(x.percent_change / 100) : '–')]);
 }
 
 /* search across every listed stock */
@@ -435,10 +432,7 @@ search.addEventListener('input', () => {
   clearTimeout(searchT);
   const q = search.value.trim();
   if (!q || !sb) { showResults([]); return; }
-  searchT = setTimeout(async () => {
-    const { data } = await sb.rpc('mc_search_symbols', { q });
-    if (search.value.trim() === q) showResults(data || []);
-  }, 150);
+  searchT = setTimeout(async () => { const { data } = await sb.rpc('mc_search_symbols', { q }); if (search.value.trim() === q) showResults(data || []); }, 150);
 });
 search.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -454,68 +448,75 @@ search.addEventListener('keydown', e => {
 search.addEventListener('blur', () => setTimeout(() => showResults([]), 150));
 
 /* ---------- Portfolio ---------- */
+function contestActions(c, { leave = true } = {}) {
+  const joined = S.mine.has(c.id);
+  if (!S.user) return [signInBtn('Sign in to join')];
+  if (!joined) return status(c) === 'ended' ? [] : [h('button', { class: 'btn btn-primary', type: 'button', onclick: e => join(c, e.currentTarget) }, 'Join contest')];
+  return leave ? [confirmBtn('Leave contest', 'Click again to leave and delete your portfolio', () => leaveContest(c))] : [];
+}
 function renderPortfolio() {
   const box = $('#pf-content'); const c = activeContest();
-  $('#pf-eyebrow').textContent = c ? c.name : 'Your portfolio';
-  $('#pf-trade').hidden = true;
-  if (!configured) { box.replaceChildren(emptyCard('Not connected yet', 'Portfolios appear once this site is connected to its database.')); return; }
-  if (!S.loaded.contests) { box.replaceChildren(skeleton(200)); return; }
-  if (!S.user) { box.replaceChildren(emptyCard('Sign in to see your portfolio', 'Create a free account, join a contest and start trading with practice cash.', signInButton())); return; }
-  if (!c) { box.replaceChildren(emptyCard('No contest selected', 'Pick a contest to see your account, or host your own.', h('button', { class: 'btn btn-primary', onclick: () => go('contests') }, 'Browse contests'))); return; }
+  if (!configured) { box.replaceChildren(empty('Not connected yet', 'Portfolios appear once this site is connected to its database.')); return; }
+  if (!S.loaded.contests) { box.replaceChildren(skeleton(5)); return; }
+  if (!S.user) { box.replaceChildren(empty('Sign in to see your portfolio', 'Create a free account, join a contest and trade any US stock with practice cash.', signInBtn())); return; }
+  if (!c) { box.replaceChildren(empty('No contest selected', 'Pick a contest to see your account, or host your own.', h('button', { class: 'btn btn-primary', onclick: () => go('contests') }, 'Browse contests'))); return; }
+  if (!S.loaded.mine) { box.replaceChildren(skeleton(5)); return; }
   const p = myPortfolio();
-  if (!S.loaded.mine) { box.replaceChildren(skeleton(200)); return; }
-  if (!p) { box.replaceChildren(emptyCard('You haven’t joined ' + c.name, `Join to get ${usd0.format(c.starting_cash)} in practice cash. The best account value on ${fmtLong(c.ends_on)} wins.`, joinButton(c))); return; }
-  $('#pf-trade').hidden = false;
+  if (!p) { box.replaceChildren(empty('You’re not in ' + c.name, `Join to get ${usd0.format(c.starting_cash)} in practice cash. The best account value on ${fmtLong(c.ends_on)} wins.`, ...contestActions(c))); return; }
   const s = summary(p, S.positions);
   const me = S.boardFor === c.id ? S.board.findIndex(r => r.user_id === S.user.id) + 1 : 0;
-  const strip = h('div', { class: 'card stats-strip' },
-    h('div', { class: 'hero' }, h('div', { class: 'eyebrow' }, 'Account value'), h('div', { class: 'val' }, usd.format(s.equity))),
-    h('div', null, h('div', { class: 'eyebrow' }, 'Today'), h('div', { class: 'val t-' + tone(s.day) }, fmtSigned(s.day)), h('div', { class: 'small t-' + tone(s.day) }, fmtPct(s.dayPct))),
-    h('div', null, h('div', { class: 'eyebrow' }, 'Total return'), h('div', { class: 'val t-' + tone(s.ret) }, fmtPct(s.ret)), h('div', { class: 'small t-' + tone(s.gain) }, fmtSigned(s.gain))),
-    h('div', null, h('div', { class: 'eyebrow' }, 'Cash'), h('div', { class: 'val' }, usd.format(s.cash))),
-    h('div', null, h('div', { class: 'eyebrow' }, 'Buying power'), h('div', { class: 'val' }, usd.format(s.bp))),
-    h('div', null, h('div', { class: 'eyebrow' }, 'Rank'), h('div', { class: 'val' }, h('span', { class: 'rank-badge' }, me ? '#' + me : '–'), me ? h('span', { class: 'muted small' }, ' of ' + S.board.length) : null)));
+  const head = h('div', { class: 'head' },
+    h('div', null, h('div', { class: 'kicker' }, c.name), h('h1', null, 'Portfolio')),
+    h('div', { class: 'actions' }, h('button', { class: 'btn btn-primary', type: 'button', onclick: () => { go('markets'); setTimeout(() => search.focus(), 60); } }, 'Find a stock'), ...contestActions(c)));
+  const fig = (label, val, sub, cls = '') => h('div', { class: cls }, h('div', { class: 'label' }, label), h('div', { class: 'v' }, val), sub || null);
+  const figures = h('section', { class: 'panel figures' },
+    fig('Account value', usd.format(s.equity), null, 'big'),
+    fig(S.clock?.is_open ? 'Today' : 'Last session', h('span', { class: tone(s.day) }, fmtSigned(s.day)), h('div', { class: 's ' + tone(s.day) }, fmtPct(s.dayPct))),
+    fig('Total return', h('span', { class: tone(s.ret) }, fmtPct(s.ret)), h('div', { class: 's ' + tone(s.gain) }, fmtSigned(s.gain))),
+    fig('Cash', usd.format(s.cash)),
+    fig('Buying power', usd.format(s.bp)),
+    fig('Rank', h('span', { class: me === 1 ? 'rank r1' : '' }, me ? '#' + me : '–'), me ? h('div', { class: 's faint' }, 'of ' + S.board.length) : null));
 
   const hist = perfHistory(p, s);
-  const chartCard = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Performance vs S&P 500'),
-    h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:var(--series-you)' }), 'Your portfolio'), h('span', null, h('i', { class: 'dash', style: 'background:var(--series-bench)' }), 'S&P 500 (SPY)'))));
-  const chartEl = h('div', { class: 'chart', style: 'margin:8px 10px 12px' });
-  chartCard.append(hist ? chartEl : h('div', { class: 'empty' }, h('p', { class: 'muted' }, 'Your chart fills in after each market close. Check back tomorrow to see how you did against the S&P 500.')));
+  const chartEl = h('div', { class: 'chart', style: 'padding:8px 8px 4px' });
+  const chart = h('section', { class: 'panel' },
+    h('header', { class: 'panel-h' }, h('h2', null, 'Performance'), h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:var(--series-you)' }), 'You'), h('span', null, h('i', { class: 'dash', style: 'background:var(--series-bench)' }), 'S&P 500 ETF (SPY)'))),
+    hist ? chartEl : h('div', { class: 'chart-note' }, 'Your chart fills in after each market close. Check back tomorrow to see how you did against the S&P 500.'));
 
   const holdings = S.positions.map(x => {
     const q = qv(x.symbol); const qty = +x.qty, avg = +x.avg_price, px = q ? q.price : avg;
     return { sym: x.symbol, q, qty, avg, px, mv: qty * px, gain: qty * (px - avg), gainPct: avg ? (px / avg - 1) * Math.sign(qty) : 0, day: q && q.prev != null ? qty * (px - q.prev) : 0 };
   }).sort((a, b) => Math.abs(b.mv) - Math.abs(a.mv));
-  const holdCard = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Holdings'), h('span', { class: 'muted small' }, holdings.length + ' position' + (holdings.length === 1 ? '' : 's'))));
-  if (!holdings.length) holdCard.append(h('div', { class: 'empty' }, h('p', { class: 'muted' }, 'You’re all cash. Search for any stock on the Markets tab to make your first trade.'), h('button', { class: 'btn btn-primary', onclick: () => { go('markets'); setTimeout(() => search.focus(), 50); } }, 'Find a stock')));
-  else holdCard.append(h('div', { class: 'tbl-wrap' }, h('table', null,
-    h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r hide-sm' }, 'Avg cost'), h('th', { class: 'r' }, 'Last'), h('th', { class: 'r' }, 'Value'), h('th', { class: 'r' }, 'Gain'), h('th', { class: 'r hide-sm' }, 'Today'))),
-    h('tbody', null, holdings.map(r => h('tr', { class: 'row-link', onclick: () => openStock(r.sym) },
-      h('td', null, h('div', { class: 'sym-cell' }, symBadge(r.sym), h('div', null, h('b', null, r.sym), r.qty < 0 ? h('span', { class: 'you-tag', style: 'margin-left:6px' }, 'Short') : null, h('span', { class: 'muted' }, r.q?.name || '')))),
-      h('td', { class: 'r num' }, intf.format(r.qty)),
-      h('td', { class: 'r num hide-sm' }, pfmt(r.avg)),
-      h('td', { class: 'r num' + flashCls(r.sym) }, pfmt(r.px)),
-      h('td', { class: 'r num' }, usd.format(r.mv)),
-      h('td', { class: 'r' }, h('div', { class: 'num t-' + tone(r.gain) }, fmtSigned(r.gain)), h('div', { class: 'small t-' + tone(r.gain) }, fmtPct(r.gainPct))),
-      h('td', { class: 'r num hide-sm t-' + tone(r.day) }, fmtSigned(r.day))))))));
+  const hold = h('section', { class: 'panel' }, h('header', { class: 'panel-h' }, h('h2', null, 'Holdings'), h('span', { class: 'faint small' }, holdings.length + ' position' + (holdings.length === 1 ? '' : 's'))),
+    holdings.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r hide-sm' }, 'Avg cost'), h('th', { class: 'r' }, 'Last'), h('th', { class: 'r' }, 'Value'), h('th', { class: 'r' }, 'Gain'), h('th', { class: 'r hide-sm' }, S.clock?.is_open ? 'Today' : 'Last session'))),
+      h('tbody', null, holdings.map(r => h('tr', { class: 'link', onclick: () => openStock(r.sym) },
+        h('td', null, h('span', { class: 'tk' }, r.sym, r.qty < 0 ? h('span', { class: 'tag short' }, 'Short') : null), h('span', { class: 'nm' }, r.q?.name || ' ')),
+        h('td', { class: 'r num' }, intf.format(r.qty)),
+        h('td', { class: 'r num hide-sm muted' }, pfmt(r.avg)),
+        h('td', { class: 'r num px' + flashCls(r.sym) }, pfmt(r.px)),
+        h('td', { class: 'r num' }, usd.format(r.mv)),
+        h('td', { class: 'r num' }, h('div', { class: tone(r.gain) }, fmtSigned(r.gain)), h('div', { class: 'small ' + tone(r.gain) }, fmtPct(r.gainPct))),
+        h('td', { class: 'r num hide-sm ' + tone(r.day) }, fmtSigned(r.day)))))))
+      : h('div', { class: 'empty' }, h('p', null, 'You’re all cash. Search for any stock to make your first trade.'), h('button', { class: 'btn btn-primary', onclick: () => { go('markets'); setTimeout(() => search.focus(), 60); } }, 'Find a stock')));
 
-  const labels = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' };
-  const histCard = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Trade history'), h('span', { class: 'muted small' }, S.trades.length + (S.trades.length === 200 ? '+' : '') + ' trades')));
-  if (!S.trades.length) histCard.append(h('div', { class: 'empty' }, h('p', { class: 'muted' }, 'Your filled orders will be listed here.')));
-  else histCard.append(h('div', { class: 'tbl-wrap', style: 'max-height:440px;overflow:auto' }, h('table', null,
-    h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Total'))),
-    h('tbody', null, S.trades.map(t => h('tr', null,
-      h('td', { class: 'num small' }, new Date(t.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
-      h('td', null, h('span', { class: 't-' + (t.side === 'buy' || t.side === 'cover' ? 'up' : 'down'), style: 'font-weight:600' }, labels[t.side] || t.side), ' ', h('b', null, t.symbol)),
-      h('td', { class: 'r num' }, intf.format(+t.qty)),
-      h('td', { class: 'r num' }, pfmt(+t.price)),
-      h('td', { class: 'r num' }, usd.format(+t.qty * +t.price + (t.side === 'buy' || t.side === 'cover' ? +t.fee : -t.fee)))))))));
+  const verbs = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' };
+  const histTbl = h('section', { class: 'panel' }, h('header', { class: 'panel-h' }, h('h2', null, 'Trade history'), h('span', { class: 'faint small' }, S.trades.length + (S.trades.length === 200 ? '+' : '') + ' trades')),
+    S.trades.length ? h('div', { class: 'tbl-wrap', style: 'max-height:460px;overflow:auto' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Total'))),
+      h('tbody', null, S.trades.map(t => h('tr', null,
+        h('td', { class: 'num small muted' }, new Date(t.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
+        h('td', null, h('b', { class: t.side === 'buy' || t.side === 'cover' ? 'up' : 'down' }, verbs[t.side] || t.side), ' ', t.symbol),
+        h('td', { class: 'r num' }, intf.format(+t.qty)),
+        h('td', { class: 'r num' }, pfmt(+t.price)),
+        h('td', { class: 'r num' }, usd.format(+t.qty * +t.price + (t.side === 'buy' || t.side === 'cover' ? +t.fee : -t.fee))))))))
+      : h('div', { class: 'empty' }, h('p', null, 'Your filled orders will be listed here.')));
 
-  box.replaceChildren(h('div', { class: 'view' }, strip, chartCard, h('div', { class: 'grid-2' }, holdCard, histCard)));
+  box.replaceChildren(h('div', { class: 'view' }, head, figures, chart, hold, histTbl));
   if (hist) mountChart(chartEl, { labels: hist.labels, series: [
     { values: hist.you, color: 'var(--series-you)', label: 'You', area: true },
-    ...(hist.bench ? [{ values: hist.bench, color: 'var(--series-bench)', label: 'S&P 500', dash: true }] : [])],
-    yFmt: v => fmtPct(v, 1), zero: true, endLabels: true, height: 260, aria: 'Your return compared with the S&P 500' });
+    ...(hist.bench ? [{ values: hist.bench, color: 'var(--series-bench)', label: 'SPY', dash: true }] : [])],
+    yFmt: v => fmtPct(v, 1), zero: true, endLabels: true, height: 250, aria: 'Your return compared with the S&P 500 ETF' });
 }
 function perfHistory(p, s) {
   const start = +p.starting_cash; const joinDay = etDay(p.joined_at);
@@ -536,11 +537,6 @@ function perfHistory(p, s) {
   }
   return { labels: days, you, bench };
 }
-function joinButton(c) {
-  if (!S.user) return signInButton('Sign in to join');
-  if (status(c) === 'ended') return h('button', { class: 'btn btn-ghost', disabled: true }, 'Contest ended');
-  return h('button', { class: 'btn btn-primary', type: 'button', onclick: e => join(c, e.currentTarget) }, 'Join contest');
-}
 async function join(c, btn, stay) {
   if (!S.user) { openAuth('in'); return; }
   if (btn) btn.disabled = true;
@@ -552,84 +548,93 @@ async function join(c, btn, stay) {
   loadBoard();
   if (!stay) go('portfolio');
 }
+async function leaveContest(c) {
+  const { error } = await sb.rpc('mc_leave_contest', { p_contest: c.id });
+  if (error) { toast('Couldn’t leave: ' + error.message); return; }
+  toast(`You left ${c.name}. Your portfolio in it was deleted.`);
+  S.board = []; S.boardFor = ''; S.loaded.board = false;
+  await Promise.all([loadMine(), loadContests()]);
+  loadBoard();
+}
 
 /* ---------- Leaderboard ---------- */
 function renderLeaderboard() {
   const box = $('#lb-content'); const c = activeContest();
-  if (!configured) { box.replaceChildren(emptyCard('Not connected yet', 'Standings appear once this site is connected to its database.')); return; }
-  if (!S.loaded.contests) { box.replaceChildren(skeleton()); return; }
-  if (!c) { box.replaceChildren(emptyCard('No contests yet', 'Host one from the Contests tab and the standings will appear here.', h('button', { class: 'btn btn-primary', onclick: () => go('contests') }, 'Host a contest'))); return; }
+  if (!configured) { box.replaceChildren(empty('Not connected yet', 'Standings appear once this site is connected to its database.')); return; }
+  if (!S.loaded.contests) { box.replaceChildren(skeleton(6)); return; }
+  if (!c) { box.replaceChildren(empty('No contests yet', 'Host one from the Contests page and the standings will appear here.', h('button', { class: 'btn btn-primary', onclick: () => go('contests') }, 'Host a contest'))); return; }
   if (S.boardFor !== c.id && !S.loaded.board) loadBoard();
   const rows = S.boardFor === c.id ? S.board : [];
   const st = status(c);
   const daysLeft = Math.round((pDate(c.ends_on) - pDate(etToday())) / 864e5);
-  const banner = h('div', { class: 'contest-banner' },
-    h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, h('span', { class: 'status ' + st }, statusLabel[st]), c.is_official ? h('span', { class: 'official' }, 'Official') : null,
-      st === 'live' ? h('span', { class: 'muted small' }, daysLeft > 0 ? daysLeft + ' day' + (daysLeft === 1 ? '' : 's') + ' left' : 'Final day') : null),
-    h('div', null, h('h2', null, c.name), c.description ? h('p', { class: 'muted', style: 'margin-top:4px;max-width:65ch' }, c.description) : null),
-    h('dl', { class: 'facts', style: 'margin:0' },
-      h('div', null, h('dt', null, 'Players'), h('dd', null, intf.format(rows.length || c.players))),
-      h('div', null, h('dt', null, 'Starting cash'), h('dd', null, usd0.format(c.starting_cash))),
-      h('div', null, h('dt', null, 'Runs'), h('dd', null, fmtDate(c.starts_on) + ' – ' + fmtDate(c.ends_on, { month: 'short', day: 'numeric', year: 'numeric' }))),
-      h('div', null, h('dt', null, 'Fee per trade'), h('dd', null, +c.fee ? usd.format(c.fee) : 'None')),
-      h('div', null, h('dt', null, 'Short selling'), h('dd', null, c.allow_shorts ? 'Allowed' : 'Off'))));
-  const joined = !!myPortfolio();
-  const parts = [h('div', { class: 'head' }, h('div', null, h('div', { class: 'mstatus' + (S.clock?.is_open ? ' open' : '') }, h('span', { class: 'dot' }), h('span', null, S.clock?.is_open ? 'Live standings' : 'Standings at last price')), h('h1', null, 'Leaderboard')), joined ? null : joinButton(c)), banner];
-  if (!S.loaded.board && !rows.length) parts.push(skeleton());
-  else if (!rows.length) parts.push(emptyCard('No players yet', 'Be the first to join. Standings update live while the market is open.', joined ? null : joinButton(c)));
+  const head = h('div', { class: 'head' },
+    h('div', { class: 'contest-h' },
+      h('div', { class: 'kicker' }, 'Leaderboard'),
+      h('h1', null, c.name, c.is_official ? h('span', { class: 'official' }, 'Official') : null),
+      c.description ? h('p', { class: 'sub' }, c.description) : null,
+      h('dl', { class: 'facts' },
+        h('div', null, h('dt', null, 'Status'), h('dd', { class: 'status ' + st }, statusLabel[st] + (st === 'live' ? ' · ' + (daysLeft > 0 ? daysLeft + ' day' + (daysLeft === 1 ? '' : 's') + ' left' : 'final day') : ''))),
+        h('div', null, h('dt', null, 'Players'), h('dd', null, intf.format(rows.length || c.players))),
+        h('div', null, h('dt', null, 'Starting cash'), h('dd', null, usd0.format(c.starting_cash))),
+        h('div', null, h('dt', null, 'Runs'), h('dd', null, fmtDate(c.starts_on) + ' – ' + fmtDate(c.ends_on, { month: 'short', day: 'numeric', year: 'numeric' }))),
+        h('div', null, h('dt', null, 'Fee per trade'), h('dd', null, +c.fee ? usd.format(c.fee) : 'None')),
+        h('div', null, h('dt', null, 'Short selling'), h('dd', null, c.allow_shorts ? 'Allowed' : 'Off')))),
+    h('div', { class: 'actions' }, ...contestActions(c)));
+  let table;
+  if (!S.loaded.board && !rows.length) table = skeleton(6);
+  else if (!rows.length) table = empty('No players yet', 'Be the first to join. Standings update live while the market is open.');
   else {
-    const ranked = rows.map((r, i) => ({ ...r, rank: i + 1, equity: +r.equity, ret: +r.equity / +r.starting_cash - 1, day: +r.day_change }));
-    const top = ranked.slice(0, 3);
-    const ordered = top.length === 3 ? [top[1], top[0], top[2]] : top;
     const isMe = r => S.user && r.user_id === S.user.id;
-    const avatar = r => h('span', { class: 'avatar', style: 'display:grid;place-items:center;font-weight:700;font-size:.8rem;color:var(--ink-2)', 'aria-hidden': 'true' }, (r.display_name || '?')[0].toUpperCase());
-    parts.push(h('div', { class: 'podium' }, ordered.map(r => h('div', { class: 'card place p' + r.rank },
-      h('div', { class: 'place-rank' }, ['1st', '2nd', '3rd'][r.rank - 1] + ' place'),
-      h('div', { class: 'place-who' }, avatar(r), h('b', null, r.display_name), isMe(r) ? h('span', { class: 'you-tag' }, 'You') : null),
-      h('div', { class: 'place-val' }, usd.format(r.equity)), pill(r.ret, fmtPct(r.ret) + ' total')))));
-    parts.push(h('div', { class: 'card' }, h('div', { class: 'tbl-wrap' }, h('table', null,
-      h('thead', null, h('tr', null, h('th', null, 'Rank'), h('th', null, 'Trader'), h('th', { class: 'r' }, 'Account value'), h('th', { class: 'r' }, 'Return'), h('th', { class: 'r hide-sm' }, 'Today'), h('th', { class: 'r hide-sm' }, 'Positions'))),
-      h('tbody', null, ranked.map(r => h('tr', { class: isMe(r) ? 'me' : '' },
-        h('td', null, h('span', { class: 'rank-num', style: r.rank === 1 ? 'color:var(--gold)' : '' }, '#' + r.rank)),
-        h('td', null, h('div', { class: 'who' }, avatar(r), h('span', null, r.display_name), isMe(r) ? h('span', { class: 'you-tag' }, 'You') : null)),
-        h('td', { class: 'r num' }, usd.format(r.equity)),
-        h('td', { class: 'r' }, pill(r.ret, fmtPct(r.ret))),
-        h('td', { class: 'r num hide-sm t-' + tone(r.day) }, fmtSigned(r.day)),
-        h('td', { class: 'r num hide-sm' }, r.positions))))))));
+    table = h('section', { class: 'panel' }, h('header', { class: 'panel-h' }, h('h2', null, 'Standings'), h('span', { class: 'faint small' }, S.clock?.is_open ? 'Live prices' : 'At last closing prices')),
+      h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+        h('thead', null, h('tr', null, h('th', { style: 'width:64px' }, 'Rank'), h('th', null, 'Trader'), h('th', { class: 'r' }, 'Account value'), h('th', { class: 'r' }, 'Return'), h('th', { class: 'r hide-sm' }, S.clock?.is_open ? 'Today' : 'Last session'), h('th', { class: 'r hide-sm' }, 'Positions'))),
+        h('tbody', null, rows.map((r, i) => {
+          const eq = +r.equity, ret = eq / +r.starting_cash - 1, day = +r.day_change;
+          return h('tr', { class: isMe(r) ? 'mine' : '' },
+            h('td', null, h('span', { class: 'rank' + (i < 3 ? ' r' + (i + 1) : '') }, i + 1)),
+            h('td', null, h('b', null, r.display_name), isMe(r) ? h('span', { class: 'tag you' }, 'You') : null),
+            h('td', { class: 'r num px' }, usd.format(eq)),
+            h('td', { class: 'r num ' + tone(ret) }, fmtPct(ret)),
+            h('td', { class: 'r num hide-sm ' + tone(day) }, fmtSigned(day)),
+            h('td', { class: 'r num hide-sm' }, r.positions));
+        })))));
   }
-  box.replaceChildren(h('div', { class: 'view' }, ...parts));
+  box.replaceChildren(h('div', { class: 'view' }, head, table));
 }
 
 /* ---------- Contests ---------- */
 function renderContests() {
   const box = $('#ct-list');
-  if (!configured) box.replaceChildren(emptyCard('Not connected yet', 'Contests appear once this site is connected to its database.'));
-  else if (!S.loaded.contests) box.replaceChildren(skeleton(80));
-  else if (!S.contests.length) box.replaceChildren(emptyCard('No contests yet', 'Host the first one with the form on this page.'));
-  else box.replaceChildren(...S.contests.map(c => {
-    const st = status(c); const joined = S.mine.has(c.id); const mine = S.user && c.host_id === S.user.id;
-    return h('div', { class: 'card contest-row' },
-      h('div', { style: 'min-width:0' },
-        h('h3', null, c.name, h('span', { class: 'status ' + st }, statusLabel[st]), c.is_official ? h('span', { class: 'official' }, 'Official') : null),
-        c.description ? h('p', { class: 'muted small', style: 'margin-top:4px' }, c.description) : null,
-        h('dl', { class: 'facts' },
-          h('div', null, h('dt', null, 'Dates'), h('dd', null, fmtDate(c.starts_on) + ' – ' + fmtDate(c.ends_on))),
-          h('div', null, h('dt', null, 'Cash'), h('dd', null, usd0.format(c.starting_cash))),
-          h('div', null, h('dt', null, 'Fee'), h('dd', null, +c.fee ? usd.format(c.fee) : 'None')),
-          h('div', null, h('dt', null, 'Players'), h('dd', null, c.players)))),
-      h('div', { class: 'contest-actions' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { setActive(c.id); go('leaderboard'); } }, 'Standings'),
-        joined ? h('button', { class: 'btn btn-gold btn-sm', type: 'button', onclick: () => { setActive(c.id); go('portfolio'); } }, 'My portfolio')
-          : st === 'ended' ? null : h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: e => S.user ? join(c, e.currentTarget) : openAuth('in') }, 'Join'),
-        mine ? h('button', { class: 'btn btn-danger btn-sm', type: 'button', onclick: e => deleteContest(c, e.currentTarget) }, 'Delete') : null));
-  }));
+  $('#ct-count').textContent = S.contests.length ? S.contests.length + ' contest' + (S.contests.length === 1 ? '' : 's') : '';
+  if (!configured) box.replaceChildren(h('div', { class: 'empty' }, h('p', null, 'Contests appear once this site is connected to its database.')));
+  else if (!S.loaded.contests) box.replaceChildren(h('div', { class: 'panel-b', style: 'display:grid;gap:12px' }, h('div', { class: 'skel' }), h('div', { class: 'skel', style: 'width:70%' })));
+  else if (!S.contests.length) box.replaceChildren(h('div', { class: 'empty' }, h('p', null, 'No contests yet. Host the first one with the form on this page.')));
+  else box.replaceChildren(h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, h('th', null, 'Contest'), h('th', { class: 'hide-sm' }, 'Dates'), h('th', { class: 'r hide-sm' }, 'Cash'), h('th', { class: 'r' }, 'Players'), h('th', { class: 'r' }, ''))),
+    h('tbody', null, S.contests.map(c => {
+      const st = status(c); const joined = S.mine.has(c.id); const mine = S.user && c.host_id === S.user.id;
+      const acts = [h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => { setActive(c.id); go('leaderboard'); } }, 'Standings')];
+      if (joined) {
+        acts.push(h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => { setActive(c.id); go('portfolio'); } }, 'Portfolio'));
+        acts.push(confirmBtn('Leave', 'Confirm leave', () => leaveContest(c)));
+      } else if (st !== 'ended') acts.push(h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: e => S.user ? join(c, e.currentTarget) : openAuth('in') }, 'Join'));
+      if (mine) acts.push(confirmBtn('Delete', 'Confirm delete', () => deleteContest(c)));
+      return h('tr', { class: 'c-row' + (joined ? ' mine' : '') },
+        h('td', { style: 'white-space:normal' },
+          h('div', { class: 'c-name' }, c.name, c.is_official ? h('span', { class: 'official' }, 'Official') : null),
+          h('div', { class: 'c-meta' }, h('span', { class: 'status ' + st }, statusLabel[st]), joined ? h('span', { class: 'joined' }, 'You’re in') : null),
+          c.description ? h('div', { class: 'c-desc' }, c.description) : null),
+        h('td', { class: 'hide-sm muted' }, fmtDate(c.starts_on) + ' – ' + fmtDate(c.ends_on)),
+        h('td', { class: 'r num hide-sm' }, usd0.format(c.starting_cash)),
+        h('td', { class: 'r num' }, c.players),
+        h('td', { class: 'r' }, h('div', { class: 'actions nowrap' }, acts)));
+    })))));
   const nm = $('#n-name');
   if (document.activeElement !== nm && !nm.dataset.touched) nm.value = S.profile?.display_name || '';
   $('#h-submit').textContent = S.user ? 'Create contest' : 'Sign in to host';
   $('#n-submit').disabled = !S.user; nm.disabled = !S.user;
 }
-async function deleteContest(c, btn) {
-  if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Click again to delete'; setTimeout(() => { btn.dataset.confirm = ''; btn.textContent = 'Delete'; }, 4000); return; }
+async function deleteContest(c) {
   const { error } = await sb.from('mc_contests').delete().eq('id', c.id);
   if (error) { toast('Couldn’t delete: ' + error.message); return; }
   toast('Contest deleted.'); await loadContests(); await loadMine();
@@ -658,10 +663,10 @@ $('#name-form').addEventListener('submit', async e => {
   const { error } = await sb.from('mc_profiles').update({ display_name: name }).eq('id', S.user.id);
   if (error) { msg.className = 'form-msg err'; msg.textContent = 'Couldn’t save: ' + error.message; return; }
   msg.className = 'form-msg'; msg.textContent = 'Saved. Leaderboards now show “' + name + '”.';
-  delete $('#n-name').dataset.touched; await loadProfile(); loadBoard(); render();
+  delete $('#n-name').dataset.touched; await loadProfile(); accountSig = ''; loadBoard(); render();
 });
 
-/* ---------- Stock dialog & orders ---------- */
+/* ---------- Stock window & orders ---------- */
 const dlg = $('#dlg');
 async function openStock(sym) {
   S.dlg.sym = sym;
@@ -688,15 +693,15 @@ function mountDlgChart() {
   const el = $('#dlg-chart'); const { sym, range, bars } = S.dlg; if (!dlg.open || !bars) return;
   const pts = bars.map(b => ({ t: b.t, c: b.c }));
   const q = qv(sym);
-  if (q && (range === '1D' || range === '1W') && (!pts.length || etDay(pts.at(-1).t) === etDay(new Date().toISOString()) || range === '1W')) pts.push({ t: q.time || new Date().toISOString(), c: q.price });
+  if (q && (range === '1D' || range === '1W') && S.clock?.is_open) pts.push({ t: q.time || new Date().toISOString(), c: q.price });
   if (pts.length < 2) { el.replaceChildren(h('div', { class: 'chart-note' }, S.dlg.barsErr || 'No price history for this range yet.')); return; }
   const intraday = range === '1D' || range === '1W';
-  const col = pts.at(-1).c >= pts[0].c ? 'var(--green)' : 'var(--loss)';
+  const col = pts.at(-1).c >= pts[0].c ? 'var(--green)' : 'var(--red)';
   mountChart(el, {
     labels: pts.map(p => p.t), series: [{ values: pts.map(p => p.c), color: col, label: sym, area: true }],
     xFmt: t => range === '1D' ? fmtTime(t) : range === '1W' ? new Date(t).toLocaleDateString('en-US', { timeZone: ET, weekday: 'short', day: 'numeric' }) : new Date(t).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric', year: range === '5Y' ? '2-digit' : undefined }),
     tipFmt: t => intraday ? new Date(t).toLocaleString('en-US', { timeZone: ET, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : new Date(t).toLocaleDateString('en-US', { timeZone: ET, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-    yFmt: (v, full) => full ? usd.format(v) : '$' + (v >= 1000 ? compact.format(v) : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)), height: 230, aria: sym + ' price chart',
+    yFmt: (v, full) => full ? pfmt(v) : '$' + (v >= 1000 ? compact.format(v) : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)), height: 240, aria: sym + ' price chart',
   });
 }
 function orderCheck(sym, side, n) {
@@ -727,19 +732,18 @@ function maxQty(sym, side) {
 }
 function renderDialog() {
   const sym = S.dlg.sym; if (!sym) return; const q = qv(sym); const c = activeContest(); const p = myPortfolio();
-  $('#dlg-badge').textContent = sym.slice(0, 4); $('#dlg-sym').textContent = sym;
-  $('#dlg-name').textContent = q?.name || '';
-  $('#dlg-last').textContent = q ? pfmt(q.price) : '…';
-  $('#dlg-last').className = 'big' + flashCls(sym);
-  $('#dlg-chg').replaceChildren(q ? pill(q.chg, fmtSigned(q.chg) + ' (' + fmtPct(q.chgPct) + ')') : '');
-  marketStatus($('#dlg-status'));
+  $('#dlg-sym').textContent = sym;
+  $('#dlg-name').textContent = q?.name || S.names.get(sym) || '';
+  const last = $('#dlg-last'); last.textContent = q ? pfmt(q.price) : '…'; last.className = 'big' + flashCls(sym);
+  const ch = $('#dlg-chg'); ch.className = 'ch ' + (q ? tone(q.chg) : 'flat'); ch.textContent = q ? arrow(q.chg) + fmtSigned(q.chg).replace(/^[+−]/, '') + ' (' + fmtPct(q.chgPct) + ') ' + sessionLabel(q) : '';
+  $('#dlg-asof').textContent = q ? asOfLabel(q.time) : '';
+  setStatus($('#dlg-status'));
   $$('#dlg-range button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.range === S.dlg.range)));
   const stat = (k, v) => h('div', null, h('dt', null, k), h('dd', null, v));
-  const m = v => v == null ? '–' : pfmt(v);
-  $('#dlg-stats').replaceChildren(stat('Last', q ? m(q.price) : '–'), stat('Prev close', m(q?.prev)), stat('Open', m(q?.open)), stat('Day high', m(q?.high)), stat('Day low', m(q?.low)), stat('As of', asOfLabel(q?.time)));
+  $('#dlg-stats').replaceChildren(stat('Open', pfmt(q?.open)), stat('Day high', pfmt(q?.high)), stat('Day low', pfmt(q?.low)), stat('Prev close', pfmt(q?.prev)), stat('Change', q ? fmtSigned(q.chg) : '–'), stat('% Change', q ? fmtPct(q.chgPct) : '–'));
   $$('#side button').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.side === S.dlg.side)); b.hidden = (b.dataset.side === 'short' || b.dataset.side === 'cover') && c && !c.allow_shorts; });
   const pos = S.positions.find(x => x.symbol === sym); const held = +(pos?.qty || 0);
-  $('#pos-line').textContent = !S.user ? 'Sign in to trade.' : !p ? (c ? 'You haven’t joined ' + c.name + ' yet.' : '') : held > 0 ? `You own ${intf.format(held)} shares · avg ${pfmt(pos.avg_price)}` : held < 0 ? `You’re short ${intf.format(-held)} shares · avg ${pfmt(pos.avg_price)}` : `No position · ${usd.format(summary(p, S.positions).bp)} buying power`;
+  $('#pos-line').textContent = !S.user ? 'Sign in to trade.' : !p ? (c ? 'You’re not in ' + c.name + ' yet.' : '') : held > 0 ? `You own ${intf.format(held)} shares · avg ${pfmt(pos.avg_price)}` : held < 0 ? `You’re short ${intf.format(-held)} shares · avg ${pfmt(pos.avg_price)}` : `No position · ${usd.format(summary(p, S.positions).bp)} buying power`;
   updateTicket();
 }
 let submitting = false;
@@ -751,8 +755,9 @@ function updateTicket() {
   $('#lines').replaceChildren(line(S.clock?.is_open ? 'Live price' : 'Last close', q ? pfmt(q.price) : '…'), line('Shares × price', usd.format(gross)), line('Fee', fee ? usd.format(fee) : 'None'), line(inflow ? 'Est. you receive' : 'Est. you pay', usd.format(inflow ? Math.max(0, gross - fee) : gross + fee), 'total'));
   const msg = $('#ticket-msg'), btn = $('#ticket-submit');
   const verb = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' }[side];
-  if (!S.user) { btn.dataset.mode = 'auth'; btn.textContent = 'Sign in to trade'; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = ''; return; }
-  if (c && !myPortfolio() && status(c) !== 'ended') { btn.dataset.mode = 'join'; btn.textContent = 'Join ' + c.name; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = 'Join this contest to place orders.'; return; }
+  btn.className = 'btn ' + (inflow ? 'btn-danger armed' : 'btn-primary');
+  if (!S.user) { btn.dataset.mode = 'auth'; btn.className = 'btn btn-primary'; btn.textContent = 'Sign in to trade'; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = ''; return; }
+  if (c && !myPortfolio() && status(c) !== 'ended') { btn.dataset.mode = 'join'; btn.className = 'btn btn-primary'; btn.textContent = 'Join ' + c.name; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = 'Join this contest to place orders.'; return; }
   const chk = orderCheck(sym, side, n);
   btn.dataset.mode = 'order';
   btn.textContent = submitting ? 'Placing order…' : Number.isInteger(n) && n > 0 ? `${verb} ${intf.format(n)} ${sym}` : verb;
@@ -781,9 +786,9 @@ $('#ticket').addEventListener('submit', async e => {
     const r = await fetch(`${FN}/mc-place-order`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || '') }, body: JSON.stringify({ portfolio_id: p.id, symbol: sym, side, qty: n }) });
     const body = await r.json().catch(() => ({}));
     submitting = false;
-    if (!r.ok) { msg.className = 'ticket-msg err'; msg.textContent = body.error || 'The order didn’t go through. Try again.'; updateTicket(); msg.textContent = body.error || msg.textContent; msg.className = 'ticket-msg err'; return; }
+    if (!r.ok) { updateTicket(); msg.className = 'ticket-msg err'; msg.textContent = body.error || 'The order didn’t go through. Try again.'; return; }
     const f = body.fill; const verbs = { buy: 'Bought', sell: 'Sold', short: 'Shorted', cover: 'Covered' };
-    toast(`${verbs[f.side]} ${intf.format(f.qty)} ${f.symbol} at ${usd.format(f.price)}.`);
+    toast(`${verbs[f.side]} ${intf.format(f.qty)} ${f.symbol} at ${pfmt(f.price)}.`);
     await loadActivePortfolio(); loadBoard(); loadContests();
     renderDialog();
   } catch {
@@ -798,7 +803,7 @@ function setAuthMode(mode) {
   authMode = mode;
   $$('#auth-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   $('#auth-name-row').hidden = mode !== 'up';
-  $('#auth-title').textContent = mode === 'up' ? 'Create your account' : 'Sign in to play';
+  $('#auth-title').textContent = mode === 'up' ? 'Create account' : 'Sign in';
   $('#auth-submit').textContent = mode === 'up' ? 'Create account' : 'Sign in';
   $('#auth-pass').autocomplete = mode === 'up' ? 'new-password' : 'current-password';
 }
@@ -820,7 +825,7 @@ $('#auth-form').addEventListener('submit', async e => {
   if (res.error) { msg.textContent = res.error.message === 'Invalid login credentials' ? 'That email and password don’t match an account.' : res.error.message; return; }
   if (authMode === 'up' && !res.data.session) { msg.className = 'form-msg'; msg.textContent = 'Check your email for a confirmation link, then come back and sign in.'; return; }
   authDlg.close(); $('#auth-pass').value = '';
-  toast(authMode === 'up' ? 'Welcome to Market Cup!' : 'Signed in.');
+  toast(authMode === 'up' ? 'Welcome to Market Cup.' : 'Signed in.');
 });
 
 /* ---------- Routing & render ---------- */
@@ -836,17 +841,16 @@ function show(v) {
 window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 $$('.nav button').forEach(b => b.addEventListener('click', () => go(b.dataset.view)));
 $('#contest-select').addEventListener('change', e => setActive(e.target.value));
-$('#pf-trade').addEventListener('click', () => { go('markets'); setTimeout(() => search.focus(), 50); });
 let rq = 0;
 function render() {
   cancelAnimationFrame(rq);
   rq = requestAnimationFrame(() => {
-    renderHeader(); renderTape(); renderNotice();
+    renderHeader(); renderStrip(); renderNotice();
     if (S.view === 'markets') renderMarkets();
     else if (S.view === 'portfolio') renderPortfolio();
     else if (S.view === 'leaderboard') renderLeaderboard();
     else renderContests();
-    if (dlg.open && S.dlg.sym) { renderDialog(); }
+    if (dlg.open && S.dlg.sym) renderDialog();
     S.flash.clear();
   });
 }
@@ -859,7 +863,7 @@ function render() {
 })();
 show(location.hash.slice(1));
 if (configured) {
-  pollOverview(); loadSparks(); loadContests().then(loadMine);
+  pollOverview(); loadContests().then(loadMine);
   market('bars', { symbol: 'SPY', range: '1Y' }).then(r => { S.spyDaily = r.bars || []; render(); }).catch(() => {});
   sb.auth.onAuthStateChange((_event, session) => {
     const changed = (session?.user?.id || null) !== (S.user?.id || null);
