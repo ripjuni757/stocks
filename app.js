@@ -146,11 +146,12 @@ const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(CFG.supabaseUrl |
 const sb = configured && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
 const FN = configured ? CFG.supabaseUrl + '/functions/v1' : '';
 const POPULAR = ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'JPM', 'V', 'WMT', 'COST', 'NFLX', 'AMD', 'XOM', 'KO', 'DIS', 'BA', 'PLTR', 'UBER'];
-const INDEXES = [['SPY', 'S&P 500'], ['QQQ', 'Nasdaq-100'], ['DIA', 'Dow Jones'], ['IWM', 'Russell 2000']];
+const INDEXES = [['SPY', 'S&P 500 ETF'], ['QQQ', 'Nasdaq-100 ETF'], ['DIA', 'Dow Jones ETF'], ['IWM', 'Russell 2000 ETF']];
 const ET = 'America/New_York';
 const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: ET });
 const etDay = iso => new Date(iso).toLocaleDateString('en-CA', { timeZone: ET });
 const fmtTime = iso => new Date(iso).toLocaleTimeString('en-US', { timeZone: ET, hour: 'numeric', minute: '2-digit' });
+const pfmt = v => (v == null || v === '' || !Number.isFinite(+v)) ? '–' : (Math.abs(+v) > 0 && Math.abs(+v) < 1) ? '$' + (+v).toFixed(4) : usd.format(+v);
 const fmtWhen = iso => new Date(iso).toLocaleString('en-US', { timeZone: ET, weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ET';
 
 const S = {
@@ -182,7 +183,7 @@ function qv(sym) {
 }
 function neededSymbols() {
   const set = new Set(INDEXES.map(x => x[0]));
-  if (S.view === 'markets') { POPULAR.forEach(s => set.add(s)); (S.ov?.actives || []).forEach(a => set.add(a.symbol)); }
+  if (S.view === 'markets') POPULAR.forEach(s => set.add(s));
   S.positions.forEach(p => set.add(p.symbol));
   if (dlg.open && S.dlg.sym) set.add(S.dlg.sym);
   return [...set].slice(0, 60);
@@ -319,6 +320,16 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = fal
 function emptyCard(title, body, action) { return h('div', { class: 'card empty' }, h('h2', null, title), h('p', { class: 'muted' }, body), action || null); }
 function skeleton(hgt = 120) { return h('div', { class: 'card card-pad' }, h('div', { class: 'skel', style: `height:${hgt}px` })); }
 function signInButton(label = 'Sign in to play') { return h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('in') }, label); }
+// "today" while the market is open; otherwise the date of the close the change belongs to, e.g. "on Nov 30".
+function sessionLabel(q) {
+  if (S.clock?.is_open) return 'today';
+  return q?.time ? 'on ' + new Date(q.time).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric' }) : 'at last close';
+}
+function asOfLabel(t) {
+  if (!t) return '–';
+  const sameDay = etDay(t) === etToday();
+  return (sameDay ? '' : new Date(t).toLocaleDateString('en-US', { timeZone: ET, month: 'short', day: 'numeric' }) + ', ') + fmtTime(t) + ' ET' + (!S.clock?.is_open && fmtTime(t) === '4:00 PM' ? ' (close)' : '');
+}
 function marketStatus(el) {
   const c = S.clock; const label = el.querySelector('span:last-child');
   el.classList.toggle('open', !!c?.is_open);
@@ -373,7 +384,7 @@ function renderTape() {
   }
   $$('[data-tape]', tape).forEach(el => {
     const q = qv(el.dataset.tape); if (!q) return;
-    el.querySelector('[data-p]').textContent = usd.format(q.price);
+    el.querySelector('[data-p]').textContent = pfmt(q.price);
     const c = el.querySelector('[data-c]'); c.className = 't-' + tone(q.chg); c.textContent = (q.chg >= 0 ? '▲ ' : '▼ ') + fmtPct(q.chgPct).replace(/^[+−]/, '');
   });
 }
@@ -388,8 +399,8 @@ function renderMarkets() {
     const sp = (S.spark[sym] || []).slice(); if (sp.length) sp.push(q.price);
     return h('button', { type: 'button', class: 'tile', onclick: () => openStock(sym) },
       h('div', { class: 'tile-top' }, h('span', { class: 'eyebrow' }, label), pill(q.chg, fmtPct(q.chgPct))),
-      h('div', { class: 'tile-top' }, h('span', { class: 'tile-sym' }, sym), h('span', { class: 'tile-price' + flashCls(sym) }, usd.format(q.price))),
-      h('div', { class: 'muted small' }, fmtSigned(q.chg) + ' today'),
+      h('div', { class: 'tile-top' }, h('span', { class: 'tile-sym' }, sym), h('span', { class: 'tile-price' + flashCls(sym) }, pfmt(q.price))),
+      h('div', { class: 'muted small' }, fmtSigned(q.chg) + ' ' + sessionLabel(q)),
       sp.length > 1 ? sparkline(sp, 'tile-spark') : h('div', { style: 'height:36px' }));
   });
   $('#mk-tiles').replaceChildren(...tiles);
@@ -397,16 +408,16 @@ function renderMarkets() {
   const col = (title, list, val) => h('div', null, h('h3', null, title),
     list.length ? list.map(x => h('button', { type: 'button', class: 'mover', onclick: () => openStock(x.symbol) }, h('b', null, x.symbol), val(x))) : h('p', { class: 'muted small', style: 'padding:8px 18px' }, S.ov ? 'Not available right now.' : 'Loading…'));
   $('#mk-movers').replaceChildren(
-    col('Top gainers', S.ov?.gainers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, usd.format(x.price)), pill(1, fmtPct(x.percent_change / 100)))),
-    col('Top losers', S.ov?.losers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, usd.format(x.price)), pill(-1, fmtPct(x.percent_change / 100)))),
-    col('Most active', S.ov?.actives || [], x => { const q = qv(x.symbol); return h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small muted' }, compact.format(x.volume) + ' sh'), q ? pill(q.chg, fmtPct(q.chgPct)) : null); }));
+    col('Top gainers', S.ov?.gainers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, pfmt(x.price)), pill(x.percent_change, fmtPct(x.percent_change / 100)))),
+    col('Top losers', S.ov?.losers || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small' }, pfmt(x.price)), pill(x.percent_change, fmtPct(x.percent_change / 100)))),
+    col('Most active', S.ov?.actives || [], x => h('span', { style: 'display:flex;gap:10px;align-items:center' }, h('span', { class: 'num small muted' }, compact.format(x.volume) + ' sh'), h('span', { class: 'num small' }, pfmt(x.price)), Number.isFinite(x.percent_change) ? pill(x.percent_change, fmtPct(x.percent_change / 100)) : null)));
 
   const rows = POPULAR.map(qv).filter(Boolean);
   $('#mk-body').replaceChildren(...(rows.length ? rows.map(q => h('tr', { class: 'row-link', onclick: () => openStock(q.symbol) },
     h('td', null, h('div', { class: 'sym-cell' }, symBadge(q.symbol), h('div', null, h('b', null, q.symbol), h('span', { class: 'muted' }, q.name)))),
-    h('td', { class: 'r num' + flashCls(q.symbol) }, usd.format(q.price)),
+    h('td', { class: 'r num' + flashCls(q.symbol) }, pfmt(q.price)),
     h('td', { class: 'r' }, h('span', { class: 'num small t-' + tone(q.chg), style: 'margin-right:8px' }, fmtSigned(q.chg)), pill(q.chg, fmtPct(q.chgPct))),
-    h('td', { class: 'r num small muted hide-sm' }, q.low != null && q.high != null ? usd.format(q.low) + ' – ' + usd.format(q.high) : '–'),
+    h('td', { class: 'r num small muted hide-sm' }, q.low != null && q.high != null ? pfmt(q.low) + ' – ' + pfmt(q.high) : '–'),
     h('td', { class: 'r' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: e => { e.stopPropagation(); openStock(q.symbol); } }, 'Trade'))))
     : Array.from({ length: 6 }, () => h('tr', null, Array.from({ length: 5 }, () => h('td', null, h('div', { class: 'skel' })))))));
 }
@@ -482,8 +493,8 @@ function renderPortfolio() {
     h('tbody', null, holdings.map(r => h('tr', { class: 'row-link', onclick: () => openStock(r.sym) },
       h('td', null, h('div', { class: 'sym-cell' }, symBadge(r.sym), h('div', null, h('b', null, r.sym), r.qty < 0 ? h('span', { class: 'you-tag', style: 'margin-left:6px' }, 'Short') : null, h('span', { class: 'muted' }, r.q?.name || '')))),
       h('td', { class: 'r num' }, intf.format(r.qty)),
-      h('td', { class: 'r num hide-sm' }, usd.format(r.avg)),
-      h('td', { class: 'r num' + flashCls(r.sym) }, usd.format(r.px)),
+      h('td', { class: 'r num hide-sm' }, pfmt(r.avg)),
+      h('td', { class: 'r num' + flashCls(r.sym) }, pfmt(r.px)),
       h('td', { class: 'r num' }, usd.format(r.mv)),
       h('td', { class: 'r' }, h('div', { class: 'num t-' + tone(r.gain) }, fmtSigned(r.gain)), h('div', { class: 'small t-' + tone(r.gain) }, fmtPct(r.gainPct))),
       h('td', { class: 'r num hide-sm t-' + tone(r.day) }, fmtSigned(r.day))))))));
@@ -497,7 +508,7 @@ function renderPortfolio() {
       h('td', { class: 'num small' }, new Date(t.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
       h('td', null, h('span', { class: 't-' + (t.side === 'buy' || t.side === 'cover' ? 'up' : 'down'), style: 'font-weight:600' }, labels[t.side] || t.side), ' ', h('b', null, t.symbol)),
       h('td', { class: 'r num' }, intf.format(+t.qty)),
-      h('td', { class: 'r num' }, usd.format(+t.price)),
+      h('td', { class: 'r num' }, pfmt(+t.price)),
       h('td', { class: 'r num' }, usd.format(+t.qty * +t.price + (t.side === 'buy' || t.side === 'cover' ? +t.fee : -t.fee)))))))));
 
   box.replaceChildren(h('div', { class: 'view' }, strip, chartCard, h('div', { class: 'grid-2' }, holdCard, histCard)));
@@ -718,17 +729,17 @@ function renderDialog() {
   const sym = S.dlg.sym; if (!sym) return; const q = qv(sym); const c = activeContest(); const p = myPortfolio();
   $('#dlg-badge').textContent = sym.slice(0, 4); $('#dlg-sym').textContent = sym;
   $('#dlg-name').textContent = q?.name || '';
-  $('#dlg-last').textContent = q ? usd.format(q.price) : '…';
+  $('#dlg-last').textContent = q ? pfmt(q.price) : '…';
   $('#dlg-last').className = 'big' + flashCls(sym);
   $('#dlg-chg').replaceChildren(q ? pill(q.chg, fmtSigned(q.chg) + ' (' + fmtPct(q.chgPct) + ')') : '');
   marketStatus($('#dlg-status'));
   $$('#dlg-range button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.range === S.dlg.range)));
   const stat = (k, v) => h('div', null, h('dt', null, k), h('dd', null, v));
-  const m = v => v == null ? '–' : usd.format(v);
-  $('#dlg-stats').replaceChildren(stat('Last', q ? m(q.price) : '–'), stat('Prev close', m(q?.prev)), stat('Open', m(q?.open)), stat('Day high', m(q?.high)), stat('Day low', m(q?.low)), stat('As of', q?.time ? fmtTime(q.time) + ' ET' : '–'));
+  const m = v => v == null ? '–' : pfmt(v);
+  $('#dlg-stats').replaceChildren(stat('Last', q ? m(q.price) : '–'), stat('Prev close', m(q?.prev)), stat('Open', m(q?.open)), stat('Day high', m(q?.high)), stat('Day low', m(q?.low)), stat('As of', asOfLabel(q?.time)));
   $$('#side button').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.side === S.dlg.side)); b.hidden = (b.dataset.side === 'short' || b.dataset.side === 'cover') && c && !c.allow_shorts; });
   const pos = S.positions.find(x => x.symbol === sym); const held = +(pos?.qty || 0);
-  $('#pos-line').textContent = !S.user ? 'Sign in to trade.' : !p ? (c ? 'You haven’t joined ' + c.name + ' yet.' : '') : held > 0 ? `You own ${intf.format(held)} shares · avg ${usd.format(pos.avg_price)}` : held < 0 ? `You’re short ${intf.format(-held)} shares · avg ${usd.format(pos.avg_price)}` : `No position · ${usd.format(summary(p, S.positions).bp)} buying power`;
+  $('#pos-line').textContent = !S.user ? 'Sign in to trade.' : !p ? (c ? 'You haven’t joined ' + c.name + ' yet.' : '') : held > 0 ? `You own ${intf.format(held)} shares · avg ${pfmt(pos.avg_price)}` : held < 0 ? `You’re short ${intf.format(-held)} shares · avg ${pfmt(pos.avg_price)}` : `No position · ${usd.format(summary(p, S.positions).bp)} buying power`;
   updateTicket();
 }
 let submitting = false;
@@ -737,7 +748,7 @@ function updateTicket() {
   const q = qv(sym); const c = activeContest(); const fee = +(c?.fee || 0);
   const gross = q && Number.isFinite(n) && n > 0 ? n * q.price : 0; const inflow = side === 'sell' || side === 'short';
   const line = (k, v, cls) => h('div', { class: cls || null }, h('dt', null, k), h('dd', null, v));
-  $('#lines').replaceChildren(line('Live price', q ? usd.format(q.price) : '…'), line('Shares × price', usd.format(gross)), line('Fee', fee ? usd.format(fee) : 'None'), line(inflow ? 'Est. you receive' : 'Est. you pay', usd.format(inflow ? Math.max(0, gross - fee) : gross + fee), 'total'));
+  $('#lines').replaceChildren(line(S.clock?.is_open ? 'Live price' : 'Last close', q ? pfmt(q.price) : '…'), line('Shares × price', usd.format(gross)), line('Fee', fee ? usd.format(fee) : 'None'), line(inflow ? 'Est. you receive' : 'Est. you pay', usd.format(inflow ? Math.max(0, gross - fee) : gross + fee), 'total'));
   const msg = $('#ticket-msg'), btn = $('#ticket-submit');
   const verb = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' }[side];
   if (!S.user) { btn.dataset.mode = 'auth'; btn.textContent = 'Sign in to trade'; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = ''; return; }

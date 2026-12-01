@@ -48,29 +48,54 @@ async function refreshOnce(symbols: string[], clock: Clock) {
   return rows.length;
 }
 
+// Movers and most-active lists: candidates from Alpaca's screener, re-priced with the same official logic as every
+// other quote (regular-session prices, official previous close), then re-ranked. Warrants, units, rights and
+// stocks under $1 are left out.
+const NOT_COMMON = /\b(warrants?|units?|rights?)\b/i;
+async function screenedQuotes(symbols: string[], clock: Clock) {
+  const syms = [...new Set(symbols.filter((s) => SYM.test(s)))].slice(0, 200);
+  if (!syms.length) return new Map<string, Record<string, unknown>>();
+  const { data: names } = await admin.from("mc_symbols").select("symbol,name").in("symbol", syms);
+  const ok = new Set((names ?? []).filter((n) => !NOT_COMMON.test(n.name ?? "")).map((n) => n.symbol));
+  const rows = await buildQuotes(syms.filter((s) => ok.has(s)), clock, (path) => alpaca(DATA, path));
+  if (rows.length) { const { error } = await admin.from("mc_quotes").upsert(rows); if (error) throw new Error(error.message); }
+  return new Map(rows.map((r) => [r.symbol as string, r as Record<string, unknown>]));
+}
+
 async function marketState() {
   const settle = async <T>(p: Promise<T>) => { try { return await p; } catch { return null; } };
-  const [clock, movers, actives] = await Promise.all([
+  const [rawClock, movers, actives] = await Promise.all([
     settle(alpaca(TRADING, "/v2/clock")),
-    settle(alpaca(DATA, "/v1beta1/screener/stocks/movers?top=25")),
-    settle(alpaca(DATA, "/v1beta1/screener/stocks/most-actives?by=volume&top=20")),
+    settle(alpaca(DATA, "/v1beta1/screener/stocks/movers?top=50")),
+    settle(alpaca(DATA, "/v1beta1/screener/stocks/most-actives?by=volume&top=100")),
   ]);
-  // Skip penny stocks and odd tickers (warrants, units) in the movers lists.
-  // deno-lint-ignore no-explicit-any
-  const clean = (list: any) => (Array.isArray(list) ? list : []).filter((x) => num(x?.price) && x.price >= 2 && SYM.test(x?.symbol ?? ""))
-    .slice(0, 8).map((x) => ({ symbol: x.symbol, price: x.price, change: x.change, percent_change: x.percent_change }));
+  const clock: Clock = rawClock ? { is_open: !!rawClock.is_open, next_open: rawClock.next_open, next_close: rawClock.next_close } : null;
   const row: Record<string, unknown> = { id: 1, updated_at: new Date().toISOString() };
-  if (clock) row.clock = { is_open: !!clock.is_open, next_open: clock.next_open, next_close: clock.next_close, timestamp: clock.timestamp };
-  if (movers) { row.gainers = clean(movers.gainers); row.losers = clean(movers.losers); }
+  if (clock) row.clock = { ...clock, timestamp: rawClock.timestamp };
+
+  // deno-lint-ignore no-explicit-any
+  const moverSyms: string[] = movers ? [...(movers.gainers ?? []), ...(movers.losers ?? [])].map((x: any) => x?.symbol) : [];
+  // deno-lint-ignore no-explicit-any
+  const activeList: { symbol: string; volume: number }[] = actives ? (actives.most_actives ?? []).map((x: any) => ({ symbol: x?.symbol, volume: x?.volume })) : [];
+  const quotes = await screenedQuotes([...moverSyms, ...activeList.map((a) => a.symbol)], clock);
+  const view = (r: Record<string, unknown>) => {
+    const price = r.price as number, prev = r.prev_close as number;
+    return { symbol: r.symbol, price, change: Math.round((price - prev) * 10000) / 10000, percent_change: Math.round((price / prev - 1) * 10000) / 100 };
+  };
+  const usable = (r: Record<string, unknown> | undefined) => !!r && num(r.price) !== null && (r.price as number) >= 1 && !!num(r.prev_close);
+  if (movers) {
+    const set = new Set(moverSyms);
+    const list = [...quotes.values()].filter((r) => set.has(r.symbol as string) && usable(r)).map(view);
+    row.gainers = list.filter((x) => x.percent_change > 0).sort((a, b) => b.percent_change - a.percent_change).slice(0, 8);
+    row.losers = list.filter((x) => x.percent_change < 0).sort((a, b) => a.percent_change - b.percent_change).slice(0, 8);
+  }
   if (actives) {
-    // deno-lint-ignore no-explicit-any
-    row.actives = (Array.isArray(actives.most_actives) ? actives.most_actives : []).filter((x: any) => SYM.test(x?.symbol ?? "")).slice(0, 8)
-      // deno-lint-ignore no-explicit-any
-      .map((x: any) => ({ symbol: x.symbol, volume: x.volume }));
+    row.actives = activeList.filter((a) => usable(quotes.get(a.symbol))).slice(0, 8)
+      .map((a) => ({ ...view(quotes.get(a.symbol)!), volume: a.volume }));
   }
   const { error } = await admin.from("mc_market_state").upsert(row);
   if (error) throw new Error(error.message);
-  return (row.clock ?? null) as Clock;
+  return clock;
 }
 
 async function assets() {

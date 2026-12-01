@@ -57,14 +57,16 @@ export async function buildQuotes(symbols: string[], clock: Clock, get: Fetch) {
     Object.assign(snaps, res?.snapshots ?? res ?? {});
   }
 
-  // Official consolidated daily bars for the last two weeks (raw prices, ending 16 minutes ago as the free plan requires).
+  // Official consolidated daily bars for the last two weeks, split-adjusted so a split never looks like a price jump
+  // (the latest bar is unchanged by the adjustment; earlier closes are restated in current shares). They end 16 minutes
+  // ago, as the free plan requires.
   const daily: Record<string, Json[]> = {};
   const start = etDate(new Date(now.getTime() - 14 * 864e5));
   const end = new Date(now.getTime() - 16 * 60e3).toISOString();
   for (let i = 0; i < symbols.length; i += 100) {
     let token = "";
     for (let page = 0; page < 5; page++) {
-      const qs = `symbols=${encodeURIComponent(symbols.slice(i, i + 100).join(","))}&timeframe=1Day&start=${start}&end=${end}&feed=sip&adjustment=raw&limit=10000${token ? `&page_token=${token}` : ""}`;
+      const qs = `symbols=${encodeURIComponent(symbols.slice(i, i + 100).join(","))}&timeframe=1Day&start=${start}&end=${end}&feed=sip&adjustment=split&limit=10000${token ? `&page_token=${token}` : ""}`;
       const res = await get(`/v2/stocks/bars?${qs}`);
       for (const [s, arr] of Object.entries(res?.bars ?? {})) (daily[s] ??= []).push(...(arr as Json[]));
       token = res?.next_page_token ?? "";
