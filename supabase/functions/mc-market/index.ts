@@ -1,0 +1,122 @@
+// Market data for the Market Cup site. Public, read-only.
+//   GET ?op=quotes&symbols=AAPL,MSFT   live quotes (cached ~10 s in mc_quotes; marks them watched for 15 min)
+//   GET ?op=bars&symbol=AAPL&range=1D  price history for charts (1D, 1W, 1M, 1Y, 5Y)
+//   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
+import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+import { buildQuotes, type Clock } from "./quotes.ts";
+
+const DATA = "https://data.alpaca.markets";
+const KEY = Deno.env.get("ALPACA_KEY_ID") ?? "";
+const SECRET = Deno.env.get("ALPACA_SECRET_KEY") ?? "";
+// Service key: legacy env name first, then the newer secret-keys JSON.
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
+  (() => { try { return JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default ?? ""; } catch { return ""; } })();
+const admin = createClient(Deno.env.get("SUPABASE_URL")!, SERVICE_KEY, {
+  auth: { persistSession: false },
+});
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+};
+const json = (body: unknown, status = 200, cache = "no-store") =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": cache } });
+
+class AlpacaError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+async function alpaca(base: string, path: string) {
+  if (!KEY || !SECRET) throw new AlpacaError(503, "Market data isn't connected yet. Add the Alpaca keys to the project's Edge Function secrets.");
+  const r = await fetch(base + path, { headers: { "APCA-API-KEY-ID": KEY, "APCA-API-SECRET-KEY": SECRET }, signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new AlpacaError(r.status, `Alpaca ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
+const SYM = /^[A-Z][A-Z0-9.]{0,9}$/;
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+async function fetchSnapshots(symbols: string[]) {
+  const { data: st } = await admin.from("mc_market_state").select("clock").eq("id", 1).maybeSingle();
+  const rows = await buildQuotes(symbols, (st?.clock ?? null) as Clock, (path) => alpaca(DATA, path));
+  if (rows.length) await admin.from("mc_quotes").upsert(rows);
+  return rows;
+}
+
+async function quotes(symbols: string[], maxAgeMs = 10000) {
+  const { data: cached } = await admin.from("mc_quotes").select("*").in("symbol", symbols);
+  const fresh = new Map((cached ?? []).map((r) => [r.symbol, r]));
+  const now = Date.now();
+  const stale = symbols.filter((s) => { const r = fresh.get(s); return !r || now - Date.parse(r.updated_at) > maxAgeMs; });
+  let error: string | null = null;
+  if (stale.length) {
+    try { for (const r of await fetchSnapshots(stale)) fresh.set(r.symbol, r); }
+    catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
+  // keep these symbols on the scheduled refresh for the next 15 minutes
+  await admin.from("mc_quotes").update({ watch_until: new Date(Date.now() + 15 * 60e3).toISOString() }).in("symbol", symbols);
+  const { data: names } = await admin.from("mc_symbols").select("symbol,name").in("symbol", symbols);
+  const nameMap = new Map((names ?? []).map((n) => [n.symbol, n.name]));
+  return {
+    quotes: symbols.filter((s) => fresh.has(s)).map((s) => ({ ...fresh.get(s), name: nameMap.get(s) ?? "" })),
+    error,
+  };
+}
+
+const RANGES: Record<string, { tf: string; days: number }> = {
+  "1D": { tf: "5Min", days: 5 }, "1W": { tf: "30Min", days: 8 }, "1M": { tf: "1Day", days: 32 },
+  "1Y": { tf: "1Day", days: 366 }, "5Y": { tf: "1Week", days: 1830 },
+};
+async function bars(symbol: string, range: string) {
+  const cfg = RANGES[range] ?? RANGES["1M"];
+  const start = new Date(Date.now() - cfg.days * 864e5).toISOString();
+  // Free plans may read consolidated (SIP) history older than 15 minutes; fall back to IEX if refused.
+  const end = new Date(Date.now() - 16 * 60e3).toISOString();
+  const pull = async (feed: string) => {
+    const out: { t: string; c: number }[] = [];
+    let token = "";
+    for (let page = 0; page < 6; page++) {
+      const qs = `timeframe=${cfg.tf}&start=${start}&end=${end}&limit=10000&adjustment=split&feed=${feed}&sort=asc${token ? `&page_token=${token}` : ""}`;
+      const res = await alpaca(DATA, `/v2/stocks/${encodeURIComponent(symbol)}/bars?${qs}`);
+      for (const b of res?.bars ?? []) if (num(b?.c)) out.push({ t: b.t, c: b.c });
+      token = res?.next_page_token ?? "";
+      if (!token) break;
+    }
+    return out;
+  };
+  let out: { t: string; c: number }[];
+  try { out = await pull("sip"); } catch (e) { if (e instanceof AlpacaError && (e.status === 403 || e.status === 422)) out = await pull("iex"); else throw e; }
+  if ((range === "1D" || range === "1W") && out.length) {
+    // regular trading hours only (9:30 a.m.–4:00 p.m. New York time)
+    const et = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false });
+    const mins = (t: string) => { const [h, m] = et.format(new Date(t)).split(":").map(Number); return (h % 24) * 60 + m; };
+    out = out.filter((b) => { const m = mins(b.t); return m >= 570 && m < 960; });
+  }
+  if (range === "1D" && out.length) {
+    // keep only the most recent session (New York date)
+    const day = (t: string) => new Date(t).toLocaleDateString("en-US", { timeZone: "America/New_York" });
+    const last = day(out[out.length - 1].t);
+    out = out.filter((b) => day(b.t) === last);
+  }
+  return out;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const url = new URL(req.url);
+  const op = url.searchParams.get("op");
+  try {
+    if (op === "quotes") {
+      const symbols = [...new Set((url.searchParams.get("symbols") ?? "").toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)))].slice(0, 60);
+      if (!symbols.length) return json({ quotes: [] });
+      return json(await quotes(symbols));
+    }
+    if (op === "bars") {
+      const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
+      if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
+      return json({ symbol, range: url.searchParams.get("range"), bars: await bars(symbol, url.searchParams.get("range") ?? "1M") }, 200, "public, max-age=60");
+    }
+    return json({ error: "Unknown request." }, 400);
+  } catch (e) {
+    const status = e instanceof AlpacaError ? (e.status === 503 ? 503 : 502) : 500;
+    return json({ error: e instanceof Error ? e.message : "Market data is unavailable." }, status);
+  }
+});

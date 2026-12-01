@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Market Cup</title>
+<meta name="description" content="A live stock market challenge. Trade every US stock with practice cash and climb the leaderboard.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 5h14v6a7 7 0 0 1-14 0V5Z' fill='%23D4A93C'/%3E%3Crect x='10' y='22' width='12' height='4' rx='1' fill='%23D4A93C'/%3E%3Cpath d='M14 18h4v4h-4z' fill='%23C9A13A'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<style>:root{padding-top:env(safe-area-inset-top,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+</head>
+<body>
+<header class="top">
+  <div class="inner gutter top-in">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 5h14v6a7 7 0 0 1-14 0V5Z" fill="#D4A93C"/><path d="M9 7H5v2a5 5 0 0 0 5 5M23 7h4v2a5 5 0 0 1-5 5" fill="none" stroke="#D4A93C" stroke-width="2"/><path d="M14 18h4v4h-4z" fill="#C9A13A"/><rect x="10" y="22" width="12" height="4" rx="1" fill="#D4A93C"/><path d="M12.5 11.5l2.5-2.5 2 2 3-3.5" fill="none" stroke="#0B2545" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div>Market Cup<small>Stock market challenge</small></div>
+    </div>
+    <nav class="nav" aria-label="Sections">
+      <button type="button" data-view="markets">Markets</button>
+      <button type="button" data-view="portfolio">Portfolio</button>
+      <button type="button" data-view="leaderboard">Leaderboard</button>
+      <button type="button" data-view="contests">Contests</button>
+    </nav>
+    <div class="top-right">
+      <div class="contest-pick"><label for="contest-select">Contest</label><select id="contest-select"><option>Loading…</option></select></div>
+      <div id="account" style="position:relative"></div>
+    </div>
+  </div>
+</header>
+<div class="tape" id="tape" aria-label="Ticker tape"><div class="tape-empty">Loading prices…</div></div>
+
+<main class="inner gutter">
+  <div id="notice" class="notice" hidden role="status"></div>
+
+  <section class="view" id="v-markets" hidden>
+    <div class="head">
+      <div>
+        <div class="mstatus" id="mk-status"><span class="dot"></span><span>Checking market hours…</span></div>
+        <h1>Markets</h1>
+        <p class="muted">Live prices for every stock on the NYSE, Nasdaq and other US exchanges.</p>
+      </div>
+      <div class="searchbox" id="searchbox">
+        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input id="search" type="search" placeholder="Search any stock or ETF" autocomplete="off" aria-label="Search any stock" role="combobox" aria-expanded="false" aria-controls="results"></label>
+        <div class="results" id="results" role="listbox" hidden></div>
+      </div>
+    </div>
+    <div class="tiles" id="mk-tiles"></div>
+    <div class="card"><div class="movers" id="mk-movers"></div></div>
+    <div class="card">
+      <div class="card-head"><h2>Popular stocks</h2><span class="muted small" id="mk-updated"></span></div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Symbol</th><th class="r">Last</th><th class="r">Change</th><th class="r hide-sm">Day range</th><th class="r"><span hidden>Action</span></th></tr></thead>
+        <tbody id="mk-body"></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-portfolio" hidden>
+    <div class="head">
+      <div><div class="eyebrow" id="pf-eyebrow">Your portfolio</div><h1>Portfolio</h1></div>
+      <button class="btn btn-primary" type="button" id="pf-trade" hidden>Find a stock</button>
+    </div>
+    <div id="pf-content"></div>
+  </section>
+
+  <section class="view" id="v-leaderboard" hidden><div id="lb-content"></div></section>
+
+  <section class="view" id="v-contests" hidden>
+    <div class="head"><div><div class="eyebrow">Compete</div><h1>Contests</h1><p class="muted">Join a contest to get a fresh cash balance. Best account value at the final bell wins.</p></div></div>
+    <div class="grid-2">
+      <div class="contest-list" id="ct-list"></div>
+      <div style="display:grid;gap:20px;align-content:start">
+        <div class="card card-pad">
+          <form class="stack" id="host-form" novalidate>
+            <div><h2>Host a contest</h2><p class="muted small">Set the rules, then send the link to your class, club or office.</p></div>
+            <label class="field"><span>Contest name</span><input id="h-name" maxlength="60" placeholder="e.g. Period 3 Investing Challenge"></label>
+            <label class="field"><span>Description <span class="muted">(optional)</span></span><textarea id="h-desc" rows="2" maxlength="280" placeholder="What players should know"></textarea></label>
+            <div class="row-2">
+              <label class="field"><span>Starting cash</span><select id="h-cash"><option value="10000">$10,000</option><option value="25000">$25,000</option><option value="100000" selected>$100,000</option><option value="1000000">$1,000,000</option></select></label>
+              <label class="field"><span>Fee per trade</span><select id="h-fee"><option value="0" selected>None</option><option value="4.95">$4.95</option><option value="9.95">$9.95</option></select></label>
+            </div>
+            <div class="row-2">
+              <label class="field"><span>Starts</span><input id="h-start" type="date"></label>
+              <label class="field"><span>Ends</span><input id="h-end" type="date"></label>
+            </div>
+            <label class="check"><input id="h-shorts" type="checkbox" checked> Allow short selling</label>
+            <p class="form-msg" id="h-msg"></p>
+            <button class="btn btn-primary" type="submit" id="h-submit">Create contest</button>
+          </form>
+        </div>
+        <div class="card card-pad">
+          <form class="stack" id="name-form" novalidate>
+            <div><h2>Your trader name</h2><p class="muted small">This is what other players see on the leaderboard.</p></div>
+            <label class="field"><span>Trader name</span><input id="n-name" maxlength="32" placeholder="e.g. Blue Chip Betty"></label>
+            <p class="form-msg" id="n-msg"></p>
+            <button class="btn btn-ghost" type="submit" id="n-submit">Save name</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="inner gutter">Real-time prices from Alpaca (IEX exchange feed). Orders fill at the live price during regular market hours. Practice money only, not investment advice.</footer>
+
+<dialog id="dlg" aria-labelledby="dlg-sym">
+  <div class="dlg-head">
+    <div class="sym-badge" id="dlg-badge"></div>
+    <div class="dlg-title"><h2 id="dlg-sym"></h2><div class="muted small" id="dlg-name"></div></div>
+    <div class="dlg-price"><div class="big" id="dlg-last"></div><div id="dlg-chg"></div></div>
+    <button class="icon-btn" type="button" id="dlg-close" aria-label="Close">×</button>
+  </div>
+  <div class="dlg-body">
+    <div>
+      <div class="range-row">
+        <span class="mstatus" id="dlg-status"><span class="dot"></span><span></span></span>
+        <div class="seg" id="dlg-range"><button type="button" data-range="1D">1D</button><button type="button" data-range="1W">1W</button><button type="button" data-range="1M">1M</button><button type="button" data-range="1Y">1Y</button><button type="button" data-range="5Y">5Y</button></div>
+      </div>
+      <div class="chart" id="dlg-chart"></div>
+      <dl class="stats-dl" id="dlg-stats"></dl>
+    </div>
+    <form class="ticket" id="ticket" novalidate>
+      <div class="seg" id="side" role="group" aria-label="Order type">
+        <button type="button" data-side="buy" aria-pressed="true">Buy</button>
+        <button type="button" data-side="sell">Sell</button>
+        <button type="button" data-side="short">Short</button>
+        <button type="button" data-side="cover">Cover</button>
+      </div>
+      <div class="pos-line" id="pos-line"></div>
+      <label class="field"><span>Shares</span>
+        <div class="qty-row"><input id="qty" type="number" min="1" step="1" inputmode="numeric" value="10"><button class="btn btn-ghost btn-sm" type="button" id="qty-max">Max</button></div>
+      </label>
+      <dl class="lines" id="lines"></dl>
+      <p class="ticket-msg" id="ticket-msg"></p>
+      <button class="btn btn-primary" type="submit" id="ticket-submit">Buy</button>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="auth-dlg" aria-labelledby="auth-title">
+  <div class="dlg-head"><div class="dlg-title"><h2 id="auth-title">Sign in to play</h2><div class="muted small">Your account keeps your portfolios and contest standings.</div></div><button class="icon-btn" type="button" id="auth-close" aria-label="Close">×</button></div>
+  <form class="auth-body" id="auth-form" novalidate>
+    <div class="seg tabs" id="auth-tabs"><button type="button" data-mode="in" aria-pressed="true">Sign in</button><button type="button" data-mode="up">Create account</button></div>
+    <label class="field" id="auth-name-row" hidden><span>Trader name</span><input id="auth-name" maxlength="32" autocomplete="nickname" placeholder="Shown on leaderboards"></label>
+    <label class="field"><span>Email</span><input id="auth-email" type="email" autocomplete="email"></label>
+    <label class="field"><span>Password</span><input id="auth-pass" type="password" autocomplete="current-password" minlength="6"></label>
+    <p class="form-msg" id="auth-msg"></p>
+    <button class="btn btn-primary" type="submit" id="auth-submit">Sign in</button>
+  </form>
+</dialog>
+<div class="toast" id="toast" hidden role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

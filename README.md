@@ -1,0 +1,45 @@
+# Market Cup
+
+A live stock market challenge: every US stock and ETF, real-time prices, contests with practice cash, and live leaderboards.
+
+- **Website** (`index.html`, `style.css`, `app.js`, `config.js` at the repository root): plain HTML, CSS and JavaScript, no build step. Served by GitHub Pages at https://ripjuni757.github.io/stocks/
+- **Backend** (`supabase/`): Supabase Postgres for accounts, contests, portfolios and leaderboards, plus three Edge Functions.
+- **Market data**: Alpaca's free plan.
+  - During regular hours (9:30–4:00 ET) the price is the latest IEX trade, real time. Pre-market and after-hours trades are ignored.
+  - The previous close, the day's open, high and low, and every price outside regular hours come from the official consolidated daily bars, so they match the official close.
+  - The logic lives in `supabase/functions/_shared/quotes.ts` and is deployed with `mc-cron` and `mc-market`.
+
+## Live deployment
+
+- **Backend:** installed in the Supabase project *PVD Queen City* (`gfeizhnjedfypuenhret`) next to the Port Valen Exchange game. Every Market Cup object is prefixed `mc_`, so the two never touch each other's data. It shares that project's Alpaca keys.
+- **Schedules running:** prices every 15 seconds in market hours (`mc-refresh-prices`), clock and movers every 30 minutes, end-of-day snapshots, and a daily reload of the stock list.
+- **Website:** GitHub Pages serves the repository root. `config.js` points it at the Supabase project.
+
+## How it fits together
+
+| Piece | What it does |
+|---|---|
+| `migrations/0001_market_cup.sql` | Tables, row-level security, and the trading logic (`execute_trade`) that checks buying power, short limits and contest dates inside one locked transaction |
+| `functions/mc-market` | Public price API: live quotes (cached 5 s), chart history, market clock, top movers, most active |
+| `functions/mc-place-order` | Signed-in players only. Gets the live Alpaca price on the server, then fills the order. Players never send a price |
+| `functions/mc-cron` | Called on a schedule: refreshes prices for every held stock each minute during market hours, records end-of-day account values, reloads the stock list daily |
+| `migrations/0002_schedules.sql` | The pg_cron schedule that calls `functions/cron` |
+
+Orders fill only during regular market hours (9:30 a.m.–4:00 p.m. ET). To allow trading at the last price when the market is closed, set the Edge Function secret `ALLOW_TRADING_WHEN_CLOSED=true`.
+
+## Launch checklist
+
+1. **Supabase project.** Create a project (the free plan allows two active projects per account).
+2. **Alpaca keys.** Sign up at alpaca.markets, open the paper trading dashboard, and generate an API key. In Supabase, go to **Edge Functions → Secrets** and add:
+   - `ALPACA_KEY_ID`
+   - `ALPACA_SECRET_KEY`
+   - `CRON_SECRET`: any long random string
+3. **Database.** Run `supabase/migrations/0001_market_cup.sql`.
+4. **Functions.** Deploy `market` and `place-order` with JWT verification **off** (they check sign-in themselves), and `cron`.
+5. **Schedules.** Fill in the two placeholders in `0002_schedules.sql` and run it. Then call the `cron` function once with `op=assets` to load the stock list.
+6. **Auth settings.** In **Authentication → Sign In / Providers → Email**, either turn off *Confirm email* (players can sign in right away) or add your own SMTP server. Supabase's built-in email sender only allows a few messages an hour.
+7. **Website.** Put the project URL and publishable key in `config.js`, then publish the repository root (GitHub Pages: Settings → Pages → Deploy from branch `main`, folder `/`).
+
+## Data licensing
+
+Alpaca's free real-time feed is for personal and non-commercial use. A class, club or friend group is fine. A public or commercial site needs a paid data plan with redistribution rights.
