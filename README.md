@@ -15,6 +15,15 @@ A live stock market challenge: every US stock and ETF, real-time prices, contest
 - **Schedules running:** prices every 15 seconds in market hours (`mc-refresh-prices`), clock and movers every 30 minutes, end-of-day snapshots, and a daily reload of the stock list.
 - **Website:** GitHub Pages serves the repository root. `config.js` points it at the Supabase project.
 
+## Competition features
+
+- **Private contests and join codes.** Every contest has a 6-character code; invite links look like `…/#join=CODE`. Private contests are hidden from the public list. Hosts can see every player's trades, remove players, and settle stocks that stop trading.
+- **Rules per contest:** max % of the account in one stock, minimum share price, trades per day, and an optional list of allowed symbols. Enforced on the server in `mc_execute_trade`.
+- **Limit and stop orders** (`mc_orders`): placed any time, checked against live prices after every refresh (about every 15 seconds in market hours), day or good-till-canceled.
+- **Corporate actions:** each morning `mc-cron?op=actions` reads Alpaca's corporate-actions feed and applies splits (cash for fractional shares), dividends (shorts pay), symbol changes, cash and stock mergers, and worthless removals, once per action, only to shares held before the effective date.
+- **Final standings** are frozen after the last day's close; players get a notification with their finish.
+- **Watchlists, price alerts and notifications**, chart indicators (SMA, EMA, Bollinger Bands, VWAP, RSI) and drawn lines, and key stats (52-week range, average volume, returns).
+
 ## Charts
 
 Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/) v4.2.3 (Apache-2.0), vendored in `lib/` with its license. The chart shows TradingView's attribution logo, and the "How prices work" note credits the library.

@@ -59,6 +59,10 @@
     </nav>
     <div class="top-r">
       <select id="contest-select" class="contest-sel" aria-label="Contest"></select>
+      <div class="bell-wrap">
+        <button type="button" class="icon-btn" id="bell" aria-label="Notifications" aria-haspopup="true"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="badge" id="bell-n" hidden></span></button>
+        <div class="notif" id="notif" hidden></div>
+      </div>
       <div class="me" id="account"></div>
     </div>
   </header>
@@ -93,18 +97,26 @@
   <section class="view ws" id="v-trade" hidden>
     <div class="ws-main">
       <div class="sym-h">
-        <div class="sym-id"><h1 id="s-sym">SPY</h1><span class="t2" id="s-name"></span></div>
+        <div class="sym-id"><h1 id="s-sym">SPY</h1><span class="t2" id="s-name"></span>
+          <span class="sym-acts"><button type="button" class="icon-btn star" id="s-star" aria-pressed="false" title="Add to watchlist" aria-label="Add to watchlist"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8L12 3.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></button><button type="button" class="icon-btn" id="s-alert" title="Price alerts" aria-label="Price alerts"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 8v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></span>
+        </div>
         <div class="sym-px"><span class="px" id="s-last"></span><span class="ch" id="s-chg"></span></div>
         <div class="sym-meta"><span class="mstat" id="s-status"><span class="dot"></span><span></span></span><span class="t3" id="s-asof"></span></div>
       </div>
       <div class="toolbar">
         <div class="tabs" id="ranges"><button data-r="1D">1D</button><button data-r="5D">5D</button><button data-r="1M">1M</button><button data-r="3M">3M</button><button data-r="1Y">1Y</button><button data-r="5Y">5Y</button></div>
         <div class="tabs" id="ctype"><button data-t="candles" title="Candles">Candles</button><button data-t="line" title="Line">Line</button></div>
+        <div class="tools">
+          <div class="dd"><button type="button" class="tb-btn" id="ind-btn" aria-haspopup="true" aria-expanded="false">Indicators</button><div class="dd-menu" id="ind-menu" hidden></div></div>
+          <button type="button" class="tb-btn" id="draw-btn" aria-pressed="false" title="Click the chart to draw a horizontal line">Draw line</button>
+          <button type="button" class="tb-btn" id="clear-btn" title="Remove drawn lines" hidden>Clear lines</button>
+        </div>
         <div class="ohlc t3" id="ohlc"></div>
       </div>
-      <div class="chart-box"><div id="chart"></div><div class="chart-note" id="chart-note" hidden></div></div>
+      <div class="chart-box"><div id="chart"></div><div class="chart-note" id="chart-note" hidden></div><div class="draw-hint" id="draw-hint" hidden>Click the chart to place a line · Esc to cancel</div></div>
+      <div class="rsi-box" id="rsi-box" hidden><span class="rsi-l t3">RSI 14</span><div id="rsi"></div></div>
       <div class="dock">
-        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="stats">Key stats</button><button data-d="news">News</button></div>
+        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="orders">Orders</button><button data-d="stats">Key stats</button><button data-d="news">News</button></div>
         <div class="dock-body" id="dock"></div>
       </div>
     </div>
@@ -113,15 +125,24 @@
       <section class="side-sec ticket-sec">
         <div class="sec-h"><h2>Order</h2><span class="t3" id="t-sym"></span></div>
         <form class="ticket" id="ticket" novalidate>
-          <div class="seg sides" id="side" role="group" aria-label="Order type">
+          <div class="seg sides" id="side" role="group" aria-label="Order side">
             <button type="button" data-side="buy" aria-pressed="true">Buy</button>
             <button type="button" data-side="sell">Sell</button>
             <button type="button" data-side="short">Short</button>
             <button type="button" data-side="cover">Cover</button>
           </div>
+          <div class="seg otype" id="otype" role="group" aria-label="Order type">
+            <button type="button" data-t="market" aria-pressed="true">Market</button>
+            <button type="button" data-t="limit">Limit</button>
+            <button type="button" data-t="stop">Stop</button>
+          </div>
           <label class="field"><span>Shares</span>
             <div class="qty"><input id="qty" type="number" min="1" step="1" inputmode="numeric" value="10"><button class="btn btn-ghost" type="button" id="qty-max">Max</button></div>
           </label>
+          <div class="row-2" id="o-px-row" hidden>
+            <label class="field"><span id="o-px-label">Limit price</span><input id="o-price" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+            <label class="field"><span>Good for</span><select id="o-tif"><option value="day">Today only</option><option value="gtc">Until canceled</option></select></label>
+          </div>
           <dl class="lines" id="lines"></dl>
           <p class="pos-line" id="pos-line"></p>
           <p class="ticket-msg" id="ticket-msg"></p>
@@ -147,6 +168,13 @@
       </section>
       <div class="stack">
         <section class="card">
+          <div class="sec-h"><h2>Join with a code</h2></div>
+          <form class="form pad" id="code-form" novalidate>
+            <label class="field"><span>Your host's 6-character code</span><div class="qty"><input id="j-code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7P2QX"><button class="btn btn-gold" type="submit">Find</button></div></label>
+            <p class="form-msg" id="j-msg"></p>
+          </form>
+        </section>
+        <section class="card">
           <div class="sec-h"><h2>Host a contest</h2></div>
           <form class="form pad" id="host-form" novalidate>
             <label class="field"><span>Name</span><input id="h-name" maxlength="60" placeholder="Period 3 Investing Challenge"></label>
@@ -159,6 +187,16 @@
               <label class="field"><span>Starts</span><input id="h-start" type="date"></label>
               <label class="field"><span>Ends</span><input id="h-end" type="date"></label>
             </div>
+            <label class="field"><span>Who can join</span><select id="h-vis"><option value="public">Anyone (listed publicly)</option><option value="private">Only people with the join code</option></select></label>
+            <details class="rules">
+              <summary>Rules <span class="t3">(optional)</span></summary>
+              <div class="row-2">
+                <label class="field"><span>Max in one stock</span><select id="h-maxpos"><option value="">No limit</option><option value="10">10% of account</option><option value="20">20% of account</option><option value="25">25% of account</option><option value="50">50% of account</option></select></label>
+                <label class="field"><span>Min share price</span><select id="h-minprice"><option value="">No minimum</option><option value="1">$1</option><option value="5">$5</option><option value="10">$10</option></select></label>
+              </div>
+              <label class="field"><span>Trades per day</span><select id="h-maxtrades"><option value="">No limit</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="25">25</option></select></label>
+              <label class="field"><span>Only these stocks <span class="t3">(optional, comma-separated)</span></span><textarea id="h-symbols" rows="2" placeholder="SPY, QQQ, VTI, XLK"></textarea></label>
+            </details>
             <label class="check"><input id="h-shorts" type="checkbox" checked> Allow short selling</label>
             <p class="form-msg" id="h-msg"></p>
             <div><button class="btn btn-gold" type="submit" id="h-submit">Create contest</button></div>
@@ -184,9 +222,32 @@
     <p><b>Outside market hours</b>, prices are official closing prices. Previous closes and day ranges are official too, adjusted for stock splits.</p>
     <p><b>Charts</b> use consolidated data delayed 15 minutes, with the live price added on the right while the market is open.</p>
     <p><b>Index symbols</b> SPY, QQQ, DIA and IWM are the ETFs that track each index, not the index levels.</p>
-    <p><b>Orders</b> fill right away at the live price, only while the market is open. Practice money only; not investment advice.</p>
+    <p><b>Market orders</b> fill right away at the live price, only while the market is open. <b>Limit and stop orders</b> can be placed any time; they're checked against the live price every 15 seconds while the market is open and fill at that price.</p>
+    <p><b>Splits, dividends, symbol changes and mergers</b> are applied to your positions automatically before the open on the day they take effect. Dividends are paid on shares held before the ex-dividend date; short sellers pay them.</p>
+    <p>Practice money only; not investment advice.</p>
     <p class="t3">Charts by TradingView Lightweight Charts™, © TradingView, Inc. (<a href="https://www.tradingview.com/" target="_blank" rel="noopener">tradingview.com</a>), Apache License 2.0.</p>
   </div>
+</dialog>
+<dialog id="alert-dlg" aria-labelledby="alert-title">
+  <div class="dlg-h"><h2 id="alert-title">Price alert</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <form class="form pad" id="alert-form" novalidate>
+    <p class="t2" id="alert-now"></p>
+    <div class="row-2">
+      <label class="field"><span>Alert me when it's</span><select id="a-dir"><option value="above">At or above</option><option value="below">At or below</option></select></label>
+      <label class="field"><span>Price</span><input id="a-price" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+    </div>
+    <p class="form-msg" id="a-msg"></p>
+    <div><button class="btn btn-gold" type="submit">Create alert</button></div>
+  </form>
+  <div class="dlg-list" id="alert-list"></div>
+</dialog>
+<dialog id="join-dlg" aria-labelledby="join-title">
+  <div class="dlg-h"><h2 id="join-title">Join contest</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <div class="pad" id="join-body"></div>
+</dialog>
+<dialog id="player-dlg" class="wide" aria-labelledby="player-title">
+  <div class="dlg-h"><h2 id="player-title">Player</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <div id="player-body"></div>
 </dialog>
 <div class="toast" id="toast" hidden role="status"></div>
 
