@@ -15,6 +15,10 @@ A live stock market challenge: every US stock and ETF, real-time prices, contest
 - **Schedules running:** prices every 15 seconds in market hours (`mc-refresh-prices`), clock and movers every 30 minutes, end-of-day snapshots, and a daily reload of the stock list.
 - **Website:** GitHub Pages serves the repository root. `config.js` points it at the Supabase project.
 
+## Charts
+
+Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/) v4.2.3 (Apache-2.0), vendored in `lib/` with its license. The chart shows TradingView's attribution logo, and the "How prices work" note credits the library.
+
 ## How it fits together
 
 | Piece | What it does |

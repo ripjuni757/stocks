@@ -61,9 +61,10 @@ async function quotes(symbols: string[], maxAgeMs = 10000) {
   };
 }
 
+type Bar = { t: string; o: number; h: number; l: number; c: number; v: number };
 const RANGES: Record<string, { tf: string; days: number }> = {
-  "1D": { tf: "5Min", days: 5 }, "1W": { tf: "30Min", days: 8 }, "1M": { tf: "1Day", days: 32 },
-  "1Y": { tf: "1Day", days: 366 }, "5Y": { tf: "1Week", days: 1830 },
+  "1D": { tf: "5Min", days: 5 }, "5D": { tf: "15Min", days: 9 }, "1W": { tf: "30Min", days: 8 }, "1M": { tf: "1Hour", days: 32 },
+  "3M": { tf: "1Day", days: 95 }, "1Y": { tf: "1Day", days: 366 }, "5Y": { tf: "1Week", days: 1830 },
 };
 async function bars(symbol: string, range: string) {
   const cfg = RANGES[range] ?? RANGES["1M"];
@@ -71,24 +72,30 @@ async function bars(symbol: string, range: string) {
   // Free plans may read consolidated (SIP) history older than 15 minutes; fall back to IEX if refused.
   const end = new Date(Date.now() - 16 * 60e3).toISOString();
   const pull = async (feed: string) => {
-    const out: { t: string; c: number }[] = [];
+    const out: Bar[] = [];
     let token = "";
     for (let page = 0; page < 6; page++) {
       const qs = `timeframe=${cfg.tf}&start=${start}&end=${end}&limit=10000&adjustment=split&feed=${feed}&sort=asc${token ? `&page_token=${token}` : ""}`;
       const res = await alpaca(DATA, `/v2/stocks/${encodeURIComponent(symbol)}/bars?${qs}`);
-      for (const b of res?.bars ?? []) if (num(b?.c)) out.push({ t: b.t, c: b.c });
+      for (const b of res?.bars ?? []) if (num(b?.c)) out.push({ t: b.t, o: num(b.o) ?? b.c, h: num(b.h) ?? b.c, l: num(b.l) ?? b.c, c: b.c, v: num(b.v) ?? 0 });
       token = res?.next_page_token ?? "";
       if (!token) break;
     }
     return out;
   };
-  let out: { t: string; c: number }[];
+  let out: Bar[];
   try { out = await pull("sip"); } catch (e) { if (e instanceof AlpacaError && (e.status === 403 || e.status === 422)) out = await pull("iex"); else throw e; }
-  if ((range === "1D" || range === "1W") && out.length) {
+  if ((range === "1D" || range === "5D" || range === "1W" || range === "1M") && out.length) {
     // regular trading hours only (9:30 a.m.–4:00 p.m. New York time)
     const et = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false });
     const mins = (t: string) => { const [h, m] = et.format(new Date(t)).split(":").map(Number); return (h % 24) * 60 + m; };
     out = out.filter((b) => { const m = mins(b.t); return m >= 570 && m < 960; });
+  }
+  if (range === "5D" && out.length) {
+    // keep the last five sessions (New York dates)
+    const day = (t: string) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const keep = new Set([...new Set(out.map((x) => day(x.t)))].sort().slice(-5));
+    out = out.filter((x) => keep.has(day(x.t)));
   }
   if (range === "1D" && out.length) {
     // keep only the most recent session (New York date)
