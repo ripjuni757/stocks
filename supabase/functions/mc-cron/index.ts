@@ -1,12 +1,15 @@
-// Market Cup scheduled jobs, called by pg_cron with the x-cron-secret header (checked against the vault secret mc_cron_secret).
+// Tradepit scheduled jobs, called by pg_cron with the x-cron-secret header (checked against the vault secret mc_cron_secret).
 //   POST ?op=refresh   every minute in market hours: refreshes prices 4 times, 15 seconds apart, for the popular list,
-//                      every stock held in a running contest, and every stock someone viewed in the last 15 minutes.
+//                      every stock held in a running contest, open orders, price alerts, and every stock someone viewed in
+//                      the last 15 minutes. After each refresh it fills limit/stop orders and fires price alerts.
 //                      Also updates the market clock, top movers and most active list.
 //   POST ?op=state     every 30 minutes around the clock: clock, movers and one price refresh (keeps off-hours data right)
-//   POST ?op=snapshot  after the close: records each portfolio's end-of-day value for the performance charts
-//   POST ?op=assets    daily: reloads the list of every tradable US stock and ETF
+//   POST ?op=snapshot  after the close: end-of-day account values, expires day orders, freezes final standings
+//   POST ?op=assets    daily: reloads the list of every tradable US stock and ETF; marks delisted ones as not tradable
+//   POST ?op=actions   each morning before the open: applies splits, dividends, symbol changes, mergers and
+//                      worthless removals to held positions (?dry=1&symbols=..&start=YYYY-MM-DD lists them without applying)
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
-import { buildQuotes, type Clock } from "./quotes.ts";
+import { buildQuotes, etDate, etMinutes, type Clock } from "./quotes.ts";
 
 const DATA = "https://data.alpaca.markets";
 const TRADING = Deno.env.get("ALPACA_TRADING_URL") ?? "https://paper-api.alpaca.markets";
@@ -105,11 +108,125 @@ async function assets() {
     .filter((a: any) => a?.tradable && SYM.test(a?.symbol ?? "") && a?.name && ["NYSE", "NASDAQ", "ARCA", "AMEX", "BATS"].includes(a?.exchange))
     // deno-lint-ignore no-explicit-any
     .map((a: any) => ({ symbol: a.symbol, name: String(a.name).slice(0, 200), exchange: String(a.exchange), tradable: true, updated_at: new Date().toISOString() }));
+  const started = new Date(Date.now() - 60e3).toISOString();
   for (let i = 0; i < rows.length; i += 1000) {
     const { error } = await admin.from("mc_symbols").upsert(rows.slice(i, i + 1000));
     if (error) throw new Error(error.message);
   }
-  return { listed: rows.length };
+  // Anything Alpaca no longer lists as active and tradable is marked as not trading (only after a full-sized list,
+  // so a partial response can't switch off the whole market).
+  let delisted = 0;
+  if (rows.length > 5000) {
+    const { data, error } = await admin.from("mc_symbols").update({ tradable: false }).eq("tradable", true).lt("updated_at", started).select("symbol");
+    if (error) throw new Error(error.message);
+    delisted = data?.length ?? 0;
+  }
+  return { listed: rows.length, delisted };
+}
+
+async function rpcNum(fn: string) {
+  const { data, error } = await admin.rpc(fn);
+  if (error) throw new Error(`${fn}: ${error.message}`);
+  return typeof data === "number" ? data : 0;
+}
+
+// ---------- Corporate actions ----------
+// Alpaca's corporate-actions feed, for every symbol held (or with an open order) in a contest that is still running.
+// Each action is applied once, on its effective date, by mc_apply_corporate_action (which records it by id).
+type Action = { id: string; kind: string; symbol: string; date: string; data: Record<string, unknown> };
+const TYPES = "forward_split,reverse_split,cash_dividend,name_change,cash_merger,stock_merger,worthless_removal";
+
+// Last official close before a date (split-adjusted), for paying cash for fractional shares.
+async function closeBefore(symbol: string, date: string) {
+  const start = etDate(new Date(Date.parse(date + "T12:00:00Z") - 12 * 864e5));
+  const end = new Date(Math.min(Date.now() - 16 * 60e3, Date.parse(date + "T23:59:00Z"))).toISOString();
+  try {
+    const res = await alpaca(DATA, `/v2/stocks/bars?symbols=${encodeURIComponent(symbol)}&timeframe=1Day&start=${start}&end=${end}&adjustment=split&feed=sip&limit=50`);
+    // deno-lint-ignore no-explicit-any
+    const bars = ((res?.bars ?? {})[symbol] ?? []).filter((b: any) => etDate(new Date(b.t)) < date);
+    return num(bars[bars.length - 1]?.c) ?? 0;
+  } catch { return 0; }
+}
+
+async function fetchActions(symbols: string[], start: string, end: string) {
+  // deno-lint-ignore no-explicit-any
+  const out: Record<string, any[]> = {};
+  for (let i = 0; i < symbols.length; i += 100) {
+    let token = "";
+    for (let page = 0; page < 10; page++) {
+      const qs = `symbols=${encodeURIComponent(symbols.slice(i, i + 100).join(","))}&types=${TYPES}&start=${start}&end=${end}&limit=1000&sort=asc${token ? `&page_token=${token}` : ""}`;
+      const res = await alpaca(DATA, `/v1/corporate-actions?${qs}`);
+      for (const [k, v] of Object.entries(res?.corporate_actions ?? {})) if (Array.isArray(v)) (out[k] ??= []).push(...v);
+      token = res?.next_page_token ?? "";
+      if (!token) break;
+    }
+  }
+  return out;
+}
+
+async function corporateActions(dry: boolean, symbolsParam: string | null, startParam: string | null) {
+  const today = etDate(new Date());
+  let symbols: string[];
+  if (symbolsParam) symbols = symbolsParam.toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)).slice(0, 100);
+  else {
+    const { data, error } = await admin.rpc("mc_action_symbols");
+    if (error) throw new Error(error.message);
+    symbols = ((data ?? []) as string[]).filter((s) => SYM.test(s));
+  }
+  if (!symbols.length) return { symbols: 0, actions: [] };
+  const start = startParam && /^\d{4}-\d{2}-\d{2}$/.test(startParam) ? startParam : etDate(new Date(Date.now() - 10 * 864e5));
+  const raw = await fetchActions(symbols, start, today);
+  const held = new Set(symbols);
+  const list: Action[] = [];
+  const id = (k: string, x: Record<string, unknown>, sym: string, date: string) => `${k}:${x.id ?? `${sym}:${date}`}`;
+  // deno-lint-ignore no-explicit-any
+  for (const x of [...(raw.forward_splits ?? []), ...(raw.reverse_splits ?? [])] as any[]) {
+    const nr = num(x.new_rate), or = num(x.old_rate);
+    if (!x.symbol || !x.ex_date || !nr || !or) continue;
+    list.push({ id: id("split", x, x.symbol, x.ex_date), kind: "split", symbol: x.symbol, date: x.ex_date, data: { ratio: nr / or, new_rate: String(nr), old_rate: String(or) } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.cash_dividends ?? []) as any[]) {
+    const rate = num(x.rate);
+    if (!x.symbol || !x.ex_date || rate === null || x.foreign) continue;
+    list.push({ id: id("dividend", x, x.symbol, x.ex_date), kind: "dividend", symbol: x.symbol, date: x.ex_date, data: { rate } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.name_changes ?? []) as any[]) {
+    if (!x.old_symbol || !x.new_symbol || !x.process_date || x.old_symbol === x.new_symbol) continue;
+    list.push({ id: id("rename", x, x.old_symbol, x.process_date), kind: "rename", symbol: x.old_symbol, date: x.process_date, data: { new_symbol: x.new_symbol } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.cash_mergers ?? []) as any[]) {
+    const rate = num(x.rate), date = x.effective_date ?? x.process_date;
+    if (!x.acquiree_symbol || !date || rate === null) continue;
+    list.push({ id: id("cash_merger", x, x.acquiree_symbol, date), kind: "cash_merger", symbol: x.acquiree_symbol, date, data: { rate } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.stock_mergers ?? []) as any[]) {
+    const ar = num(x.acquirer_rate), qr = num(x.acquiree_rate), date = x.effective_date ?? x.process_date;
+    if (!x.acquiree_symbol || !x.acquirer_symbol || !date || !ar || !qr) continue;
+    list.push({ id: id("stock_merger", x, x.acquiree_symbol, date), kind: "stock_merger", symbol: x.acquiree_symbol, date, data: { new_symbol: x.acquirer_symbol, ratio: ar / qr } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.worthless_removals ?? []) as any[]) {
+    if (!x.symbol || !x.process_date) continue;
+    list.push({ id: id("worthless", x, x.symbol, x.process_date), kind: "worthless", symbol: x.symbol, date: x.process_date, data: {} });
+  }
+  // Due today or earlier, for symbols we track; oldest first, so a rename happens before a later split of the new symbol.
+  const due = list.filter((a) => held.has(a.symbol) && a.date <= today).sort((a, b) => a.date.localeCompare(b.date));
+  if (dry) return { symbols: symbols.length, found: list.length, actions: due };
+  const { data: done } = await admin.from("mc_corporate_actions").select("id").in("id", due.map((a) => a.id));
+  const doneIds = new Set((done ?? []).map((d) => d.id));
+  const applied = [];
+  for (const a of due) {
+    if (doneIds.has(a.id)) continue;
+    if (a.kind === "split") a.data.price = await closeBefore(a.symbol, a.date);
+    if (a.kind === "stock_merger") a.data.price = await closeBefore(String(a.data.new_symbol), a.date);
+    const { data, error } = await admin.rpc("mc_apply_corporate_action", { p_id: a.id, p_kind: a.kind, p_symbol: a.symbol, p_date: a.date, p_data: a.data });
+    applied.push({ ...a, positions: error ? null : data, error: error?.message });
+  }
+  return { symbols: symbols.length, found: list.length, applied };
 }
 
 Deno.serve(async (req) => {
@@ -123,19 +240,29 @@ Deno.serve(async (req) => {
       const clock = await marketState();
       const rounds = clock && clock.is_open === false ? 1 : 4;
       let saved = 0;
+      let filled = 0, alerts = 0;
       for (let r = 0; r < rounds; r++) {
         if (r) await sleep(15000);
         saved += await refreshOnce(await symbolsToRefresh(), clock);
+        if (clock?.is_open) filled += await rpcNum("mc_fill_orders");
+        alerts += await rpcNum("mc_check_alerts");
       }
-      return json({ rounds, saved });
+      return json({ rounds, saved, filled, alerts });
     }
     if (op === "state") { const clock = await marketState(); return json({ saved: await refreshOnce(await symbolsToRefresh(), clock) }); }
     if (op === "assets") return json(await assets());
+    if (op === "actions") {
+      const u = new URL(req.url);
+      return json(await corporateActions(u.searchParams.get("dry") === "1", u.searchParams.get("symbols"), u.searchParams.get("start")));
+    }
     if (op === "snapshot") {
       await refreshOnce(await symbolsToRefresh(), await marketState());
-      const { data, error } = await admin.rpc("mc_snapshot_equity");
-      if (error) throw new Error(error.message);
-      return json({ snapshots: data });
+      const snapshots = await rpcNum("mc_snapshot_equity");
+      // Only after the close: day orders expire and finished contests are frozen.
+      const after = etMinutes(new Date()) >= 16 * 60 + 5 || etMinutes(new Date()) < 9 * 60;
+      const expired = after ? await rpcNum("mc_expire_orders") : 0;
+      const finalized = after ? await rpcNum("mc_finalize_contests") : 0;
+      return json({ snapshots, expired, finalized });
     }
     return json({ error: "Unknown op." }, 400);
   } catch (e) {

@@ -2,6 +2,7 @@
 //   GET ?op=quotes&symbols=AAPL,MSFT   live quotes (cached ~10 s in mc_quotes; marks them watched for 15 min)
 //   GET ?op=bars&symbol=AAPL&range=1D  candles for charts (1D, 5D, 1W, 1M, 3M, 1Y, 5Y): t, o, h, l, c, v
 //   GET ?op=news&symbols=AAPL,TSLA&limit=12  recent headlines (no symbols: market news)
+//   GET ?op=profile&symbol=AAPL        52-week range, average volume and returns from a year of official daily bars
 //   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildQuotes, type Clock } from "./quotes.ts";
@@ -140,6 +141,32 @@ async function news(symbols: string[], limit: number) {
   return body;
 }
 
+// Key statistics from a year of official (consolidated, split-adjusted) daily bars.
+const profileCache = new Map<string, { at: number; body: unknown }>();
+async function profile(symbol: string) {
+  const hit = profileCache.get(symbol);
+  if (hit && Date.now() - hit.at < 600000) return hit.body;
+  const daily = await bars(symbol, "1Y");
+  const { data: meta } = await admin.from("mc_symbols").select("name,exchange,tradable").eq("symbol", symbol).maybeSingle();
+  const closes = daily.map((b) => b.c);
+  const last = closes[closes.length - 1] ?? null;
+  const back = (n: number) => (closes.length > n ? closes[closes.length - 1 - n] : null);
+  const ret = (from: number | null) => (from && last ? last / from - 1 : null);
+  const year = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4);
+  const ytdBase = [...daily].reverse().find((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4) < year)?.c ?? null;
+  const recent = daily.slice(-30);
+  const body = {
+    symbol, name: meta?.name ?? "", exchange: meta?.exchange ?? "", tradable: meta?.tradable ?? null,
+    high52: daily.length ? Math.max(...daily.map((b) => b.h)) : null,
+    low52: daily.length ? Math.min(...daily.map((b) => b.l)) : null,
+    avg_volume: recent.length ? Math.round(recent.reduce((a, b) => a + b.v, 0) / recent.length) : null,
+    ret_1m: ret(back(21)), ret_3m: ret(back(63)), ret_ytd: ret(ytdBase), ret_1y: ret(closes[0] ?? null),
+    as_of: daily[daily.length - 1]?.t ?? null,
+  };
+  profileCache.set(symbol, { at: Date.now(), body });
+  return body;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const url = new URL(req.url);
@@ -154,6 +181,11 @@ Deno.serve(async (req) => {
       const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
       if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
       return json({ symbol, range: url.searchParams.get("range"), bars: await bars(symbol, url.searchParams.get("range") ?? "1M") }, 200, "public, max-age=60");
+    }
+    if (op === "profile") {
+      const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
+      if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
+      return json(await profile(symbol), 200, "public, max-age=600");
     }
     if (op === "news") {
       const symbols = [...new Set((url.searchParams.get("symbols") ?? "").toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)))].slice(0, 30);
