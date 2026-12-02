@@ -1,4 +1,4 @@
-# Market Cup
+# Tradepit
 
 A live stock market challenge: every US stock and ETF, real-time prices, contests with practice cash, and live leaderboards.
 
@@ -11,7 +11,7 @@ A live stock market challenge: every US stock and ETF, real-time prices, contest
 
 ## Live deployment
 
-- **Backend:** installed in the Supabase project *PVD Queen City* (`gfeizhnjedfypuenhret`) next to the Port Valen Exchange game. Every Market Cup object is prefixed `mc_`, so the two never touch each other's data. It shares that project's Alpaca keys.
+- **Backend:** installed in the Supabase project *PVD Queen City* (`gfeizhnjedfypuenhret`) next to the Port Valen Exchange game. Every Tradepit object is prefixed `mc_`, so the two never touch each other's data. It shares that project's Alpaca keys.
 - **Schedules running:** prices every 15 seconds in market hours (`mc-refresh-prices`), clock and movers every 30 minutes, end-of-day snapshots, and a daily reload of the stock list.
 - **Website:** GitHub Pages serves the repository root. `config.js` points it at the Supabase project.
 

@@ -140,7 +140,7 @@ function mountChart(el, cfg) {
 }
 
 
-/* ================= Market Cup ================= */
+/* ================= Tradepit ================= */
 const CFG = window.MC_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(CFG.supabaseUrl || '') && !!CFG.supabaseKey && !String(CFG.supabaseKey).startsWith('YOUR');
 const sb = configured && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
@@ -424,7 +424,7 @@ function renderAcct() {
 }
 function renderNotice() {
   const el = $('#notice'); let msg = '';
-  if (!configured) msg = 'This copy of Market Cup isn’t connected to its database yet. Put the Supabase project URL and publishable key in config.js.';
+  if (!configured) msg = 'This copy of Tradepit isn’t connected to its database yet. Put the Supabase project URL and publishable key in config.js.';
   else if (S.notice) msg = S.notice;
   else if (S.mkErr && !S.quotes.size) msg = S.mkErr;
   el.hidden = !msg;
@@ -920,7 +920,7 @@ function render() {
 })();
 setAuthMode('in');
 show(location.hash.slice(1));
-if (!configured) { $('#boot').textContent = 'This copy of Market Cup isn’t connected to its database yet.'; }
+if (!configured) { $('#boot').textContent = 'This copy of Tradepit isn’t connected to its database yet.'; }
 if (configured) {
   pollOverview(); loadContests().then(loadMine);
   market('bars', { symbol: 'SPY', range: '1Y' }).then(r => { S.spyDaily = r.bars || []; render(); }).catch(() => {});
