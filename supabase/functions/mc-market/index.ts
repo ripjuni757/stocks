@@ -1,6 +1,7 @@
-// Market data for the Market Cup site. Public, read-only.
+// Market data for the Tradepit site. Public, read-only.
 //   GET ?op=quotes&symbols=AAPL,MSFT   live quotes (cached ~10 s in mc_quotes; marks them watched for 15 min)
-//   GET ?op=bars&symbol=AAPL&range=1D  price history for charts (1D, 1W, 1M, 1Y, 5Y)
+//   GET ?op=bars&symbol=AAPL&range=1D  candles for charts (1D, 5D, 1W, 1M, 3M, 1Y, 5Y): t, o, h, l, c, v
+//   GET ?op=news&symbols=AAPL,TSLA&limit=12  recent headlines (no symbols: market news)
 //   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildQuotes, type Clock } from "./quotes.ts";
@@ -106,6 +107,39 @@ async function bars(symbol: string, range: string) {
   return out;
 }
 
+// News from Alpaca's feed (Benzinga). With no symbols: headlines about the major index ETFs and largest companies.
+// Roundups that tag many tickers at once are skipped so the list stays about specific companies.
+const MARKET_NEWS = ["SPY", "QQQ", "DIA", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "JPM", "XOM", "WMT", "COST", "NFLX", "AMD", "LLY", "UNH", "BRK.B"];
+const newsCache = new Map<string, { at: number; body: unknown }>();
+async function news(symbols: string[], limit: number) {
+  const syms = symbols.length ? symbols : MARKET_NEWS;
+  const key = syms.slice().sort().join(",") + "|" + limit;
+  const hit = newsCache.get(key);
+  if (hit && Date.now() - hit.at < 120000) return hit.body;
+  const res = await alpaca(DATA, `/v1beta1/news?symbols=${encodeURIComponent(syms.join(","))}&limit=50&sort=desc&include_content=false&exclude_contentless=true`);
+  // deno-lint-ignore no-explicit-any
+  const all = (Array.isArray(res?.news) ? res.news : []).filter((n: any) => n?.headline && /^https:\/\//.test(n?.url ?? ""))
+    // deno-lint-ignore no-explicit-any
+    .map((n: any) => ({
+      id: n.id,
+      headline: String(n.headline).slice(0, 300),
+      summary: String(n.summary ?? "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().slice(0, 360),
+      source: String(n.source ?? "").slice(0, 40),
+      url: String(n.url),
+      symbols: (Array.isArray(n.symbols) ? n.symbols : []).filter((x: string) => SYM.test(x)).slice(0, 8),
+      created_at: n.created_at,
+    }));
+  // deno-lint-ignore no-explicit-any
+  const seen = new Set<string>();
+  // deno-lint-ignore no-explicit-any
+  const focused = all.filter((n: any) => n.symbols.length > 0 && n.symbols.length <= 5)
+    // deno-lint-ignore no-explicit-any
+    .filter((n: any) => { const k = n.url.split("?")[0]; if (seen.has(k)) return false; seen.add(k); return true; });
+  const body = { news: (focused.length >= Math.min(5, all.length) ? focused : all).slice(0, limit) };
+  newsCache.set(key, { at: Date.now(), body });
+  return body;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const url = new URL(req.url);
@@ -120,6 +154,11 @@ Deno.serve(async (req) => {
       const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
       if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
       return json({ symbol, range: url.searchParams.get("range"), bars: await bars(symbol, url.searchParams.get("range") ?? "1M") }, 200, "public, max-age=60");
+    }
+    if (op === "news") {
+      const symbols = [...new Set((url.searchParams.get("symbols") ?? "").toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)))].slice(0, 30);
+      const limit = Math.max(1, Math.min(30, Number(url.searchParams.get("limit")) || 12));
+      return json(await news(symbols, limit), 200, "public, max-age=120");
     }
     return json({ error: "Unknown request." }, 400);
   } catch (e) {

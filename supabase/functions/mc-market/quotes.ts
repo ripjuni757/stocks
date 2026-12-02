@@ -1,4 +1,4 @@
-// Builds accurate quotes for Market Cup.
+// Builds accurate quotes for Tradepit.
 //
 // Sources (Alpaca free plan):
 //   - Live price during regular hours: the latest IEX trade, regular-session trades only (real time, one exchange).

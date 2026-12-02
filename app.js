@@ -61,7 +61,7 @@ const S = {
   board: [], boardFor: '', spyDaily: null, notice: '', mkErr: '', lastPoll: null,
   loaded: { contests: false, mine: false, board: false },
   sym: (store.get('tp.sym') || 'SPY').toUpperCase(), range: store.get('tp.range') || '1D', ctype: store.get('tp.ctype') || 'candles',
-  dock: store.get('tp.dock') || 'movers', side: 'buy', bars: null, barsKey: '', barsErr: '',
+  dock: ['positions', 'activity', 'stats', 'news'].includes(store.get('tp.dock')) ? store.get('tp.dock') : 'positions', side: 'buy', sparks: {}, bars: null, barsKey: '', barsErr: '',
 };
 if (!['1D', '5D', '1M', '3M', '1Y', '5Y'].includes(S.range)) S.range = '1D';
 
@@ -240,7 +240,7 @@ function contestActions(c) {
 }
 function wlRow(sym, label, onclick) {
   const q = qv(sym);
-  return h('button', { type: 'button', class: 'wl-row' + (onclick && sym === S.sym && S.view === 'markets' ? ' on' : ''), onclick, tabindex: onclick ? null : '-1' },
+  return h('button', { type: 'button', class: 'wl-row' + (onclick && sym === S.sym && S.view === 'trade' ? ' on' : ''), onclick, tabindex: onclick ? null : '-1' },
     h('span', null, h('span', { class: 's' }, sym), h('span', { class: 'n' }, label || q?.name || S.names.get(sym) || ' ')),
     h('span', { class: 'p num' + flashCls(sym) }, q ? pnum(q.price) : '–'),
     h('span', { class: 'c num ' + (q ? tone(q.chg) : 'flat') }, q ? fmtPct(q.chgPct) : ''));
@@ -371,7 +371,7 @@ function selectSymbol(sym) {
     const held = +(S.positions.find(p => p.symbol === sym)?.qty || 0);
     S.side = held < 0 ? 'cover' : 'buy'; $('#qty').value = held ? Math.abs(held) : 10; $('#ticket-msg').textContent = '';
   }
-  if (S.view !== 'markets') go('markets'); else { render(); }
+  if (S.view !== 'trade') go('trade'); else { render(); }
   loadBars();
   if (!S.quotes.has(sym) || changed) market('quotes', { symbols: sym }).then(r => { (r.quotes || []).forEach(setQuote); render(); drawChart(); }).catch(() => {});
 }
@@ -446,14 +446,11 @@ function renderDock() {
   const box = $('#dock');
   if (S.dock === 'positions') {
     const rows = holdingRows();
-    box.replaceChildren(rows.length ? positionsTable(rows, false) : h('div', { class: 'empty-row' }, myPortfolio() ? 'No open positions. Pick a symbol and place an order on the right.' : 'Join a contest to start trading.'));
+    box.replaceChildren(rows.length ? positionsTable(rows, false) : h('div', { class: 'empty-row' }, myPortfolio() ? 'No open positions. Pick a symbol and place an order.' : 'Join a contest to start trading.'));
   } else if (S.dock === 'activity') {
     box.replaceChildren(S.trades.length ? activityTable(false) : h('div', { class: 'empty-row' }, 'Your filled orders will show up here.'));
-  } else if (S.dock === 'movers') {
-    const col = (title, items, right) => h('div', null, h('h3', null, title), ...(items.length ? items.map(x => wlRowFrom(x, right)) : [h('div', { class: 'empty-row' }, S.ov ? 'Nothing right now.' : 'Loading…')]));
-    const when = S.clock && !S.clock.is_open ? ' · last session' : '';
-    box.replaceChildren(h('div', { class: 'movers' },
-      col('Top gainers' + when, S.ov?.gainers || []), col('Top losers' + when, S.ov?.losers || []), col('Most active', S.ov?.actives || [], true)));
+  } else if (S.dock === 'news') {
+    box.replaceChildren(newsList([S.sym], 12, 'No recent headlines for ' + S.sym + '.'));
   } else {
     const q = qv(S.sym);
     const kv = (k, v) => h('div', null, h('dt', null, k), h('dd', { class: 'num' }, v));
@@ -471,6 +468,95 @@ function wlRowFrom(x, volume) {
     h('span', { class: 'c num ' + (pct == null ? 'flat' : tone(pct)) }, pct == null ? '' : fmtPct(pct)));
 }
 $('#dock-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-d]'); if (!b) return; S.dock = b.dataset.d; store.set('tp.dock', S.dock); renderToolbar(); renderDock(); });
+
+/* ---------- News ---------- */
+// Headlines from Alpaca's news feed (Benzinga), cached for three minutes per symbol list.
+const newsCache = new Map();
+function newsEntry(symbols, limit) {
+  const key = symbols.slice().sort().join(',') + '|' + limit;
+  let e = newsCache.get(key);
+  if (!e || (!e.loading && Date.now() - e.at > 180000)) {
+    e = { at: Date.now(), items: e?.items || null, err: '', loading: true };
+    newsCache.set(key, e);
+    const params = { limit: String(limit) }; if (symbols.length) params.symbols = symbols.join(',');
+    market('news', params).then(r => { e.items = Array.isArray(r.news) ? r.news : []; e.err = ''; })
+      .catch(err => { e.err = err.message; }).finally(() => { e.loading = false; e.at = Date.now(); render(); });
+  }
+  return e;
+}
+function ago(iso) {
+  const t = Date.parse(iso); if (!Number.isFinite(t)) return '';
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return 'just now';
+  if (m < 60) return m + 'm ago';
+  if (m < 24 * 60) return Math.round(m / 60) + 'h ago';
+  if (m < 7 * 24 * 60) return Math.round(m / 1440) + 'd ago';
+  return fmtShort(iso);
+}
+function newsList(symbols, limit, emptyText, opts = {}) {
+  if (!configured) return h('div', { class: 'empty-row' }, 'News appears once the site is connected.');
+  const e = newsEntry(symbols, limit);
+  if (!e.items) return e.err ? h('div', { class: 'empty-row' }, 'News is unavailable right now.')
+    : h('div', { class: 'news' }, Array.from({ length: 3 }, () => h('div', { class: 'news-it' }, h('div', { class: 'skel', style: 'width:80%' }), h('div', { class: 'skel', style: 'width:55%;margin-top:8px' }))));
+  if (!e.items.length) return h('div', { class: 'empty-row' }, emptyText);
+  const mine = new Set(symbols);
+  return h('div', { class: 'news' + (opts.grid ? ' news-grid' : '') }, e.items.map(n => {
+    const url = /^https:\/\//.test(n.url || '') ? n.url : null;
+    const tags = (n.symbols || []).slice().sort((a, b) => (mine.has(b) ? 1 : 0) - (mine.has(a) ? 1 : 0)).slice(0, 4);
+    return h('article', { class: 'news-it' },
+      h('div', { class: 'news-meta' },
+        tags.map(t => h('button', { type: 'button', class: 'chip' + (mine.has(t) && symbols.length ? ' on' : ''), title: 'Open ' + t, onclick: () => selectSymbol(t) }, t)),
+        h('span', { class: 't3' }, [n.source, ago(n.created_at)].filter(Boolean).join(' · '))),
+      url ? h('a', { class: 'news-h', href: url, target: '_blank', rel: 'noopener noreferrer' }, n.headline) : h('div', { class: 'news-h' }, n.headline),
+      n.summary && n.summary !== n.headline ? h('p', { class: 'news-s' }, n.summary) : null);
+  }));
+}
+
+/* ---------- Markets overview ---------- */
+function sparkline(values) {
+  const W = 120, H = 34, svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('class', 'spark'); svg.setAttribute('aria-hidden', 'true');
+  if (!values || values.length < 2) return svg;
+  const mn = Math.min(...values), mx = Math.max(...values), sp = mx - mn || 1;
+  const pts = values.map((v, i) => `${(i / (values.length - 1) * W).toFixed(1)},${(2 + (1 - (v - mn) / sp) * (H - 4)).toFixed(1)}`).join(' ');
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  line.setAttribute('points', pts); line.setAttribute('fill', 'none'); line.setAttribute('stroke', values.at(-1) >= values[0] ? '#22B07D' : '#F0525A');
+  line.setAttribute('stroke-width', '1.6'); line.setAttribute('vector-effect', 'non-scaling-stroke'); line.setAttribute('stroke-linejoin', 'round');
+  svg.append(line); return svg;
+}
+let sparksAt = 0;
+async function loadSparks() {
+  if (Date.now() - sparksAt < 5 * 60e3) return;
+  sparksAt = Date.now();
+  await Promise.all(INDEXES.map(async ([sym]) => { try { const r = await market('bars', { symbol: sym, range: '1D' }); S.sparks[sym] = (r.bars || []).map(b => b.c); } catch {} }));
+  render();
+}
+function renderOverview() {
+  if (S.user && configured) loadSparks();
+  setStatus($('#ov-status'));
+  $('#ov-updated').textContent = S.lastPoll ? (S.clock?.is_open ? 'Live · updated ' + S.lastPoll.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : 'Closing prices') : '';
+  $('#ov-index').replaceChildren(...INDEXES.map(([sym, label]) => {
+    const q = qv(sym); const sp = (S.sparks[sym] || []).slice(); if (q && sp.length && S.clock?.is_open) sp.push(q.price);
+    return h('button', { type: 'button', onclick: () => selectSymbol(sym) },
+      h('div', { class: 'b-top' }, h('span', { class: 'sym' }, sym), h('span', { class: 't3' }, label)),
+      h('div', { class: 'b-px num' + flashCls(sym) }, q ? pnum(q.price) : '–'),
+      h('div', { class: 'b-ch num ' + (q ? tone(q.chg) : 'flat') }, q ? chgText(q.chg, q.chgPct) : ''),
+      sparkline(sp));
+  }));
+  const rows = POPULAR.map(qv).filter(Boolean);
+  $('#ov-popular').replaceChildren(...(rows.length ? rows.map(q => h('tr', { class: 'link', onclick: () => selectSymbol(q.symbol) },
+    h('td', null, h('span', { class: 'sym' }, q.symbol), h('span', { class: 'co' }, q.name || ' ')),
+    h('td', { class: 'r num' + flashCls(q.symbol) }, pnum(q.price)),
+    h('td', { class: 'r num hide-sm ' + tone(q.chg) }, sgn(q.chg) + pnum(Math.abs(q.chg))),
+    h('td', { class: 'r' }, h('span', { class: 'pct num ' + tone(q.chg) }, fmtPct(q.chgPct))),
+    h('td', { class: 'r num hide-sm t2' }, q.low != null && q.high != null ? pnum(q.low) + ' – ' + pnum(q.high) : '–'),
+    h('td', { class: 'r hide-sm' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: e => { e.stopPropagation(); selectSymbol(q.symbol); } }, 'Trade'))))
+    : Array.from({ length: 8 }, () => h('tr', null, Array.from({ length: 6 }, () => h('td', null, h('div', { class: 'skel' })))))));
+  $('#ov-when').textContent = S.clock && !S.clock.is_open ? 'Last session' : 'Today';
+  const fill = (el, items, vol) => el.replaceChildren(...(items.length ? items.map(x => wlRowFrom(x, vol)) : [h('div', { class: 'empty-row' }, S.ov ? 'Nothing right now.' : 'Loading…')]));
+  fill($('#ov-gainers'), S.ov?.gainers || []); fill($('#ov-losers'), S.ov?.losers || []); fill($('#ov-actives'), S.ov?.actives || [], true);
+  $('#ov-news').replaceChildren(newsList([], 12, 'No headlines right now.', { grid: true }));
+}
 
 /* ---------- Order ticket ---------- */
 function orderCheck(sym, side, n) {
@@ -594,9 +680,12 @@ function renderPortfolio() {
     hist ? chartEl : h('div', { class: 'empty-row', style: 'padding:30px 16px' }, 'Your chart starts after the next market close.'));
   const rows = holdingRows();
   const hold = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Positions'), h('span', { class: 't3' }, rows.length ? rows.length + ' open' : '')), rows.length ? positionsTable(rows, true) : h('div', { class: 'empty-row' }, 'No open positions yet. Search for a stock to place your first trade.'));
+  const held = [...new Set(rows.map(r => r.sym))].slice(0, 30);
+  const pnews = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'News for your holdings'), h('span', { class: 't3' }, held.length ? held.slice(0, 6).join(', ') + (held.length > 6 ? ' +' + (held.length - 6) : '') : '')),
+    held.length ? newsList(held, 10, 'No recent headlines for the stocks you hold.') : h('div', { class: 'empty-row' }, 'Buy a stock and its headlines will show up here.'));
   const act = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Activity'), h('span', { class: 't3' }, S.trades.length ? S.trades.length + (S.trades.length === 200 ? '+' : '') + ' trades' : '')), S.trades.length ? activityTable(true) : h('div', { class: 'empty-row' }, 'Your trades will show up here.'));
   if (pChart) { pChart.remove(); pChart = null; }
-  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, hold, act));
+  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, hold, pnews, act));
   if (hist && LWC) {
     pChart = LWC.createChart(chartEl, { autoSize: true, layout: { background: { type: 'solid', color: '#101826' }, textColor: '#8B98AC', fontSize: 11 }, grid: { vertLines: { visible: false }, horzLines: { color: '#162133' } },
       rightPriceScale: { borderColor: '#1E2A3C' }, timeScale: { borderColor: '#1E2A3C', fixLeftEdge: true, fixRightEdge: true }, localization: { priceFormatter: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%' }, handleScroll: false, handleScale: false });
@@ -633,7 +722,7 @@ async function join(c, btn, stay) {
   S.active = c.id; store.set('mc.contest', c.id);
   await Promise.all([loadMine(), loadContests()]);
   loadBoard();
-  if (!stay) go('markets');
+  if (!stay) go('trade');
 }
 async function leaveContest(c) {
   const { error } = await sb.rpc('mc_leave_contest', { p_contest: c.id });
@@ -698,7 +787,7 @@ function renderContests() {
     h('tbody', null, S.contests.map(c => {
       const st = status(c); const joined = S.mine.has(c.id); const mine = S.user && c.host_id === S.user.id;
       const acts = [h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { setActive(c.id); go('leaderboard'); } }, 'Standings')];
-      if (joined) acts.push(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { setActive(c.id); go('markets'); } }, 'Trade'), confirmBtn('Leave', 'Confirm', () => leaveContest(c)));
+      if (joined) acts.push(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { setActive(c.id); go('trade'); } }, 'Trade'), confirmBtn('Leave', 'Confirm', () => leaveContest(c)));
       else if (st !== 'ended') acts.push(h('button', { class: 'btn btn-gold btn-sm', type: 'button', onclick: e => join(c, e.currentTarget) }, 'Join'));
       if (mine) acts.push(confirmBtn('Delete', 'Confirm', () => deleteContest(c)));
       return h('tr', { class: 'c-row' + (joined ? ' mine' : '') },
@@ -752,7 +841,7 @@ function gate() {
   const inApp = !!S.user && authMode !== 'reset';
   $('#login').hidden = inApp;
   $('#app').hidden = !inApp;
-  if (inApp && S.view === 'markets') setTimeout(() => { loadBars(); }, 0);
+  if (inApp && S.view === 'trade') setTimeout(() => { loadBars(); }, 0);
 }
 function setAuthMode(mode) {
   authMode = mode;
@@ -805,7 +894,7 @@ function renderLogin() {
 }
 
 /* ---------- Routing & render ---------- */
-const VIEWS = ['markets', 'portfolio', 'leaderboard', 'contests'];
+const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'contests'];
 function go(v) { if (location.hash !== '#' + v) location.hash = v; else show(v); }
 function show(v) {
   const prev = S.view;
@@ -813,7 +902,8 @@ function show(v) {
   VIEWS.forEach(x => $('#v-' + x).hidden = x !== S.view);
   if (S.view !== 'portfolio' && pChart) { pChart.remove(); pChart = null; }
   render(); window.scrollTo({ top: 0 });
-  if (S.view === 'markets' && prev !== 'markets' && S.user) loadBars();
+  if (S.view === 'trade' && prev !== 'trade' && S.user) loadBars();
+  if (S.view === 'markets' && S.user) loadSparks();
   if (S.view === 'leaderboard' && configured) loadBoard();
   if (configured) pollQuotes();
 }
@@ -825,7 +915,8 @@ function render() {
   rq = requestAnimationFrame(() => {
     if (!S.user) { renderLogin(); S.flash.clear(); return; }
     renderTop(); renderNotice();
-    if (S.view === 'markets') { renderSymbol(); renderToolbar(); renderAcct(); renderTicket(); renderWatchlist(); renderDock(); }
+    if (S.view === 'markets') renderOverview();
+    else if (S.view === 'trade') { renderSymbol(); renderToolbar(); renderAcct(); renderTicket(); renderWatchlist(); renderDock(); }
     else if (S.view === 'portfolio') renderPortfolio();
     else if (S.view === 'leaderboard') renderLeaderboard();
     else renderContests();

@@ -51,7 +51,8 @@
       <div class="results" id="results" role="listbox" hidden></div>
     </div>
     <nav class="nav" aria-label="Sections">
-      <button type="button" data-view="markets">Trade</button>
+      <button type="button" data-view="markets">Markets</button>
+      <button type="button" data-view="trade">Trade</button>
       <button type="button" data-view="portfolio">Portfolio</button>
       <button type="button" data-view="leaderboard">Leaderboard</button>
       <button type="button" data-view="contests">Contests</button>
@@ -64,8 +65,32 @@
 
   <div id="notice" class="notice" hidden role="status"></div>
 
+  <!-- Markets: overview -->
+  <section class="view page" id="v-markets" hidden>
+    <div class="page-h"><div><h1>Markets</h1><p class="t2" id="ov-sub">Every US stock and ETF. Live during market hours, official closing prices after.</p></div><span class="mstat" id="ov-status"><span class="dot"></span><span></span></span></div>
+    <div class="board" id="ov-index"></div>
+    <div class="cols">
+      <section class="card">
+        <div class="sec-h"><h2>Popular stocks</h2><span class="t3" id="ov-updated"></span></div>
+        <div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Symbol</th><th class="r">Last</th><th class="r hide-sm">Change</th><th class="r">% Change</th><th class="r hide-sm">Day range</th><th class="r hide-sm"></th></tr></thead>
+          <tbody id="ov-popular"></tbody>
+        </table></div>
+      </section>
+      <div class="stack">
+        <section class="card"><div class="sec-h"><h2>Top gainers</h2><span class="t3" id="ov-when"></span></div><div class="wl" id="ov-gainers"></div></section>
+        <section class="card"><div class="sec-h"><h2>Top losers</h2></div><div class="wl" id="ov-losers"></div></section>
+        <section class="card"><div class="sec-h"><h2>Most active</h2><span class="t3">by volume</span></div><div class="wl" id="ov-actives"></div></section>
+      </div>
+    </div>
+    <section class="card">
+      <div class="sec-h"><h2>Market news</h2><span class="t3">Headlines on the biggest companies and index funds</span></div>
+      <div id="ov-news"></div>
+    </section>
+  </section>
+
   <!-- Trade: chart workspace -->
-  <section class="view ws" id="v-markets" hidden>
+  <section class="view ws" id="v-trade" hidden>
     <div class="ws-main">
       <div class="sym-h">
         <div class="sym-id"><h1 id="s-sym">SPY</h1><span class="t2" id="s-name"></span></div>
@@ -79,7 +104,7 @@
       </div>
       <div class="chart-box"><div id="chart"></div><div class="chart-note" id="chart-note" hidden></div></div>
       <div class="dock">
-        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="movers">Movers</button><button data-d="stats">Key stats</button></div>
+        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="stats">Key stats</button><button data-d="news">News</button></div>
         <div class="dock-body" id="dock"></div>
       </div>
     </div>
