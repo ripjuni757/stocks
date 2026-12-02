@@ -270,7 +270,7 @@ function renderTop() {
     $('#contest-select').replaceChildren(...(S.contests.length ? S.contests.map(c => h('option', { value: c.id, selected: c.id === act?.id }, c.name + (S.mine.has(c.id) ? '' : ' (not joined)'))) : [h('option', { value: '' }, S.loaded.contests ? 'No contests' : 'Loading…')]));
   }
   const name = S.profile?.display_name || '';
-  const asig = (S.user?.id || '') + name;
+  const asig = (S.user?.id || '') + name + '|' + (S.profile?.email_alerts ? 1 : 0) + (S.features?.email ? 1 : 0);
   if (asig === accountSig) return;
   accountSig = asig;
   const box = $('#account');
@@ -279,6 +279,7 @@ function renderTop() {
     h('div', { class: 'who' }, h('b', null, name || 'Trader'), h('span', null, S.user.email || '')),
     h('button', { type: 'button', onclick: () => { menu.hidden = true; go('contests'); setTimeout(() => $('#n-name').focus(), 60); } }, 'Change trader name'),
     h('button', { type: 'button', onclick: () => { menu.hidden = true; openAlerts(); } }, 'Price alerts'),
+    h('button', { type: 'button', id: 'email-toggle', onclick: e => { e.stopPropagation(); toggleEmail(); } }, emailLabel()),
     h('button', { type: 'button', onclick: () => { menu.hidden = true; $('#about-dlg').showModal(); } }, 'How prices work'),
     h('button', { type: 'button', onclick: async () => { menu.hidden = true; await sb.auth.signOut(); } }, 'Log out'));
   box.replaceChildren(h('button', { class: 'me-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Account menu', onclick: e => { e.stopPropagation(); $('#notif').hidden = true; menu.hidden = !menu.hidden; } }, (name || S.user.email || '?')[0].toUpperCase()), menu);
@@ -410,6 +411,9 @@ function renderSymbol() {
   const last = $('#s-last'); last.textContent = q ? pnum(q.price) : '–'; last.className = 'px' + flashCls(S.sym);
   const ch = $('#s-chg'); ch.className = 'ch ' + (q ? tone(q.chg) : 'flat'); ch.textContent = q ? chgText(q.chg, q.chgPct) + ' ' + sessionLabel(q) : '';
   $('#s-asof').textContent = q ? asOfLabel(q.time) : '';
+  const ne = stockProfile(S.sym)?.next_earnings; const chip = $('#s-earn');
+  const soon = ne && (pDate(ne.date) - pDate(etToday())) / 864e5 <= 45;
+  chip.hidden = !soon; if (soon) { chip.textContent = 'Earnings ' + earnDate(ne, true); chip.title = 'Next earnings report' + (ne.eps_forecast != null ? ` · EPS estimate $${ne.eps_forecast.toFixed(2)}` : ''); }
   setStatus($('#s-status'));
   $('#t-sym').textContent = S.sym;
   const on = S.watch.has(S.sym); const star = $('#s-star');
@@ -460,7 +464,7 @@ function positionsTable(rows, full) {
       h('td', { class: 'r num ' + tone(r.gain) }, fmtSigned(r.gain) + ' (' + fmtPct(r.gainPct) + ')'),
       full ? h('td', { class: 'r num hide-sm ' + tone(r.day) }, fmtSigned(r.day)) : null)))));
 }
-const ADJ_LABEL = { split: 'Split', dividend: 'Dividend', rename: 'Symbol change', cash_merger: 'Acquired', stock_merger: 'Merger', worthless: 'Removed', settled: 'Settled' };
+const ADJ_LABEL = { split: 'Split', dividend: 'Dividend', stock_dividend: 'Stock dividend', spin_off: 'Spin-off', rename: 'Symbol change', cash_merger: 'Acquired', stock_merger: 'Merger', worthless: 'Removed', settled: 'Settled' };
 function activityTable(full) {
   const items = [...S.trades.map(t => ({ at: t.created_at, t })), ...S.adjs.map(a => ({ at: a.created_at, a }))].sort((x, y) => y.at.localeCompare(x.at)).slice(0, full ? 200 : 50);
   return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
@@ -503,6 +507,10 @@ function renderDock() {
     const pos52 = pr?.high52 && pr?.low52 && q ? (q.price - pr.low52) / ((pr.high52 - pr.low52) || 1) : null;
     fillEl(box, h('dl', { class: 'kv', style: 'margin:0' },
       kv('Open', pnum(q?.open)), kv('Day high', pnum(q?.high)), kv('Day low', pnum(q?.low)), kv('Prev close', pnum(q?.prev)),
+      kv('Market cap', mcapOf(pr, q)), kv('P/E (trailing 12 mo)', peOf(pr, q)), kv('EPS (trailing 12 mo)', pr?.eps_ttm != null ? (pr.eps_ttm < 0 ? '−$' : '$') + Math.abs(pr.eps_ttm).toFixed(2) : '–'),
+      kv('Next earnings', pr?.next_earnings ? earnDate(pr.next_earnings) : pr ? 'Not scheduled yet' : '–'),
+      kv('EPS estimate', pr?.next_earnings?.eps_forecast != null ? '$' + pr.next_earnings.eps_forecast.toFixed(2) : '–'),
+      kv('Last report', pr?.last_earnings ? lastReport(pr.last_earnings) : '–', pr?.last_earnings?.eps_forecast != null ? tone(pr.last_earnings.eps_actual - pr.last_earnings.eps_forecast) : ''),
       kv('52-week high', pnum(pr?.high52)), kv('52-week low', pnum(pr?.low52)),
       kv('Avg volume (30 days)', pr?.avg_volume ? compact.format(pr.avg_volume) : '–'), kv('Exchange', pr?.exchange || '–'),
       kv('1 month', r(pr?.ret_1m), tone(pr?.ret_1m || 0)), kv('3 months', r(pr?.ret_3m), tone(pr?.ret_3m || 0)),
@@ -607,6 +615,7 @@ function renderOverview() {
   const fill = (el, items, vol) => el.replaceChildren(...(items.length ? items.map(x => wlRowFrom(x, vol)) : [h('div', { class: 'empty-row' }, S.ov ? 'Nothing right now.' : 'Loading…')]));
   fill($('#ov-gainers'), S.ov?.gainers || []); fill($('#ov-losers'), S.ov?.losers || []); fill($('#ov-actives'), S.ov?.actives || [], true);
   $('#ov-news').replaceChildren(newsList([], 12, 'No headlines right now.', { grid: true }));
+  renderEarningsCal();
 }
 
 /* ---------- Order ticket ---------- */
@@ -776,13 +785,16 @@ function renderPortfolio() {
   const rows = holdingRows();
   const hold = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Positions'), h('span', { class: 't3' }, rows.length ? rows.length + ' open' : '')), rows.length ? positionsTable(rows, true) : h('div', { class: 'empty-row' }, 'No open positions yet. Search for a stock to place your first trade.'));
   const held = [...new Set(rows.map(r => r.sym))].slice(0, 30);
+  const upcoming = holdingsEarnings(held);
+  const pearn = held.length ? h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Upcoming earnings'), h('span', { class: 't3' }, 'For stocks you hold')),
+    upcoming == null ? h('div', { class: 'empty-row' }, 'Loading…') : upcoming.length ? earningsTable(upcoming, { dates: true }) : h('div', { class: 'empty-row' }, 'None of your holdings has a report scheduled in the next few weeks.')) : null;
   const pnews = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'News for your holdings'), h('span', { class: 't3' }, held.length ? held.slice(0, 6).join(', ') + (held.length > 6 ? ' +' + (held.length - 6) : '') : '')),
     held.length ? newsList(held, 10, 'No recent headlines for the stocks you hold.') : h('div', { class: 'empty-row' }, 'Buy a stock and its headlines will show up here.'));
   const openN = S.orders.filter(o => o.status === 'open').length;
   const ords = S.orders.length ? h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Orders'), h('span', { class: 't3' }, openN ? openN + ' open' : 'None open')), ordersTable(true)) : null;
   const act = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Activity'), h('span', { class: 't3' }, S.trades.length ? S.trades.length + (S.trades.length === 200 ? '+' : '') + ' trades' : '')), S.trades.length || S.adjs.length ? activityTable(true) : h('div', { class: 'empty-row' }, 'Your trades will show up here.'));
   if (pChart) { pChart.remove(); pChart = null; }
-  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, hold, ords, pnews, act));
+  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, hold, ords, pearn, pnews, act));
   if (hist && LWC) {
     pChart = LWC.createChart(chartEl, { autoSize: true, layout: { background: { type: 'solid', color: '#101826' }, textColor: '#8B98AC', fontSize: 11 }, grid: { vertLines: { visible: false }, horzLines: { color: '#162133' } },
       rightPriceScale: { borderColor: '#1E2A3C' }, timeScale: { borderColor: '#1E2A3C', fixLeftEdge: true, fixRightEdge: true }, localization: { priceFormatter: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%' }, handleScroll: false, handleScale: false });
@@ -1146,6 +1158,7 @@ function openAlerts() {
   renderAlertList(); $('#alert-dlg').showModal();
 }
 $('#s-alert').addEventListener('click', openAlerts);
+$('#s-earn').addEventListener('click', () => { S.dock = 'stats'; store.set('tp.dock', 'stats'); renderToolbar(); renderDock(); $('#dock').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
 $('#a-price').addEventListener('input', () => { const q = qv(S.sym); const v = +$('#a-price').value; if (q && v > 0) $('#a-dir').value = v >= q.price ? 'above' : 'below'; });
 function renderAlertList() {
   const list = S.alerts.slice().sort((a, b) => a.symbol.localeCompare(b.symbol) || a.price - b.price);
@@ -1410,6 +1423,104 @@ function hostCard(c) {
       h('p', { class: 't2', style: 'margin:0' }, (c.visibility === 'private' ? 'This contest is private: players need this code or link to join.' : 'This contest is public, and players can also join with this code or link.') + ' Click a player in the standings to see their trades or remove them.')),
     settle.length ? h('div', null, h('div', { class: 'sec-h' }, h('h2', null, 'Stocks that stopped trading')), h('p', { class: 'pad t2', style: 'margin:0' }, 'Players can’t sell these. Settle them at a fair price (for example the last trade or the buyout price) to close every position in this contest.'), ...settle) : null);
 }
+
+/* ---------- Earnings & fundamentals ---------- */
+const TIME_LABEL = { bmo: 'Before open', amc: 'After close', unknown: 'Time not set' };
+function earnDate(e, short) {
+  const d = fmtDate(e.date, short ? { month: 'short', day: 'numeric' } : { weekday: 'short', month: 'short', day: 'numeric' });
+  const t = e.time === 'bmo' ? 'before open' : e.time === 'amc' ? 'after close' : '';
+  return e.date === etToday() ? 'today' + (t ? ' ' + t : '') : d + (t ? ' · ' + t : '');
+}
+function lastReport(e) {
+  const a = '$' + e.eps_actual.toFixed(2);
+  if (e.eps_forecast == null) return a + ' EPS';
+  const word = e.eps_actual > e.eps_forecast ? 'beat' : e.eps_actual < e.eps_forecast ? 'missed' : 'met';
+  return `${a} (${word} $${e.eps_forecast.toFixed(2)})`;
+}
+const bigMoney = v => v >= 1e12 ? '$' + (v / 1e12).toFixed(2) + 'T' : v >= 1e9 ? '$' + (v / 1e9).toFixed(1) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(0) + 'M' : usd0.format(v);
+// Market cap and P/E use the live price with share count and trailing EPS from SEC filings.
+function mcapOf(pr, q) { if (!pr) return '–'; const v = pr.shares_out && q ? pr.shares_out * q.price : pr.market_cap; return v ? bigMoney(v) : '–'; }
+function peOf(pr, q) { if (!pr || pr.eps_ttm == null) return '–'; if (pr.eps_ttm <= 0) return 'n/a (loss)'; const px = q?.price; return px ? (px / pr.eps_ttm).toFixed(1) : (pr.pe ?? '–'); }
+
+let ecRows = null, ecAt = 0, ecLoading = false, ecTab = store.get('tp.ec') || '';
+async function loadEarningsCal() {
+  if (ecLoading || (ecRows && Date.now() - ecAt < 10 * 60e3) || !configured) return;
+  ecLoading = true;
+  const from = new Date(Date.now() - 6 * 864e5).toLocaleDateString('en-CA', { timeZone: ET });
+  const to = new Date(Date.now() + 16 * 864e5).toLocaleDateString('en-CA', { timeZone: ET });
+  const { data } = await sb.from('mc_earnings').select('symbol,report_date,time,name,eps_forecast,eps_actual,surprise_pct,last_year_eps,market_cap,fiscal_quarter')
+    .gte('report_date', from).lte('report_date', to).order('market_cap', { ascending: false, nullsFirst: false }).limit(1500);
+  ecRows = data || []; ecAt = Date.now(); ecLoading = false; render();
+}
+const mineSet = () => new Set([...S.positions.map(p => p.symbol), ...S.watch]);
+function earningsTable(rows, opts = {}) {
+  const mine = mineSet();
+  const reported = rows.some(r => r.eps_actual != null);
+  return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, h('th', null, 'Company'), opts.dates ? h('th', null, 'Date') : null, h('th', { class: 'hide-sm' }, 'When'),
+      h('th', { class: 'r' }, reported ? 'EPS (actual)' : 'EPS estimate'), h('th', { class: 'r' }, reported ? 'vs estimate' : 'Last year'), h('th', { class: 'r hide-sm' }, 'Market cap'))),
+    h('tbody', null, rows.map(r => {
+      const surprise = r.eps_actual != null && r.eps_forecast != null ? r.eps_actual - r.eps_forecast : null;
+      return h('tr', { class: 'link' + (mine.has(r.symbol) ? ' mine' : ''), onclick: () => selectSymbol(r.symbol) },
+        h('td', null, h('span', { class: 'sym' }, r.symbol), mine.has(r.symbol) ? h('span', { class: 'tag you' }, S.positions.some(p => p.symbol === r.symbol) ? 'You hold' : 'Watching') : null, h('span', { class: 'co' }, r.name || S.names.get(r.symbol) || ' '), h('span', { class: 'co show-sm' }, TIME_LABEL[r.time] || '')),
+        opts.dates ? h('td', { class: 't2 nowrap' }, fmtDate(r.report_date, { month: 'short', day: 'numeric' })) : null,
+        h('td', { class: 't2 nowrap hide-sm' }, TIME_LABEL[r.time] || '–'),
+        h('td', { class: 'r num' }, r.eps_actual != null ? '$' + (+r.eps_actual).toFixed(2) : r.eps_forecast != null ? '$' + (+r.eps_forecast).toFixed(2) : '–'),
+        h('td', { class: 'r num ' + (surprise != null ? tone(surprise) : 't2') }, r.eps_actual != null
+          ? (r.eps_forecast != null ? (surprise > 0 ? 'Beat ' : surprise < 0 ? 'Missed ' : 'Met ') + '$' + (+r.eps_forecast).toFixed(2) : '–') + (r.surprise_pct != null ? ` (${r.surprise_pct > 0 ? '+' : ''}${(+r.surprise_pct).toFixed(1)}%)` : '')
+          : r.last_year_eps != null ? '$' + (+r.last_year_eps).toFixed(2) : '–'),
+        h('td', { class: 'r num hide-sm t2' }, r.market_cap ? bigMoney(+r.market_cap) : '–'));
+    }))));
+}
+function renderEarningsCal() {
+  loadEarningsCal();
+  const tabs = $('#ec-tabs'), box = $('#ec-list');
+  if (!ecRows) { box.replaceChildren(h('div', { class: 'empty-row' }, 'Loading…')); return; }
+  const today = etToday();
+  const byDay = new Map();
+  for (const r of ecRows) (byDay.get(r.report_date) || byDay.set(r.report_date, []).get(r.report_date)).push(r);
+  const upcoming = [...byDay.keys()].filter(d => d >= today).sort().slice(0, 6);
+  const recent = ecRows.filter(r => r.report_date < today || (r.report_date === today && r.eps_actual != null)).filter(r => r.eps_actual != null);
+  const keys = [...(recent.length ? ['recent'] : []), ...upcoming];
+  if (!keys.length) { tabs.replaceChildren(); box.replaceChildren(h('div', { class: 'empty-row' }, 'No earnings reports scheduled in the next two weeks.')); return; }
+  if (!keys.includes(ecTab)) ecTab = upcoming[0] || keys[0];
+  const label = d => d === 'recent' ? 'Recent results' : d === today ? 'Today' : fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
+  tabs.replaceChildren(...keys.map(k => h('button', { type: 'button', 'aria-pressed': String(k === ecTab), onclick: () => { ecTab = k; store.set('tp.ec', k); renderEarningsCal(); } },
+    label(k), h('span', { class: 'ec-n' }, ' ' + (k === 'recent' ? recent.length : byDay.get(k).length)))));
+  const mine = mineSet();
+  let rows = ecTab === 'recent' ? recent.slice().sort((a, b) => b.report_date.localeCompare(a.report_date) || (+b.market_cap || 0) - (+a.market_cap || 0)) : byDay.get(ecTab) || [];
+  rows = [...rows.filter(r => mine.has(r.symbol)), ...rows.filter(r => !mine.has(r.symbol))];
+  const shown = rows.slice(0, 25);
+  fillEl(box, earningsTable(shown, { dates: ecTab === 'recent' }), rows.length > 25 ? h('div', { class: 'empty-row' }, `and ${rows.length - 25} smaller companies`) : null);
+}
+let heldEarn = { key: '', rows: null };
+function holdingsEarnings(held) {
+  const key = held.slice().sort().join(',');
+  if (heldEarn.key !== key) {
+    heldEarn = { key, rows: null };
+    if (held.length && configured) sb.from('mc_earnings').select('symbol,report_date,time,name,eps_forecast,eps_actual,surprise_pct,last_year_eps,market_cap')
+      .in('symbol', held).gte('report_date', etToday()).order('report_date').limit(50).then(({ data }) => { if (heldEarn.key === key) { heldEarn.rows = data || []; render(); } });
+  }
+  return heldEarn.rows;
+}
+
+/* ---------- Email alerts setting ---------- */
+S.features = null;
+function emailLabel() {
+  if (S.features && !S.features.email) return 'Email alerts: not set up on this site';
+  return 'Email alerts: ' + (S.profile?.email_alerts ? 'On' : 'Off');
+}
+async function toggleEmail() {
+  if (!S.user || !S.profile) return;
+  if (S.features && !S.features.email) { toast('Email alerts need an email service key on the server. See the README.'); return; }
+  const on = !S.profile.email_alerts;
+  const { error } = await sb.from('mc_profiles').update({ email_alerts: on }).eq('id', S.user.id);
+  if (error) { toast('Couldn’t save: ' + error.message); return; }
+  S.profile.email_alerts = on;
+  const b = $('#email-toggle'); if (b) b.textContent = emailLabel();
+  toast(on ? 'Email alerts on: fills, price alerts, dividends, earnings and results go to ' + (S.user.email || 'your email') + '.' : 'Email alerts off.');
+}
+if (configured) market('features').then(f => { S.features = f; accountSig = ''; render(); }).catch(() => {});
 
 /* ---------- Routing & render ---------- */
 const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'contests'];

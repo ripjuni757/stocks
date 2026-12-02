@@ -6,8 +6,11 @@
 //   POST ?op=state     every 30 minutes around the clock: clock, movers and one price refresh (keeps off-hours data right)
 //   POST ?op=snapshot  after the close: end-of-day account values, expires day orders, freezes final standings
 //   POST ?op=assets    daily: reloads the list of every tradable US stock and ETF; marks delisted ones as not tradable
-//   POST ?op=actions   each morning before the open: applies splits, dividends, symbol changes, mergers and
-//                      worthless removals to held positions (?dry=1&symbols=..&start=YYYY-MM-DD lists them without applying)
+//   POST ?op=actions   each morning before the open: applies splits, stock dividends, cash dividends, spin-offs, symbol
+//                      changes, mergers and worthless removals to held positions
+//                      (?dry=1&symbols=..&start=YYYY-MM-DD lists them without applying; &raw=1 shows Alpaca's records)
+//   POST ?op=earnings  earnings calendar from Nasdaq (?days=short: yesterday to tomorrow only), then earnings notifications
+// Every op ends by emailing new notifications to players who turned on email alerts (when an email key is set).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildQuotes, etDate, etMinutes, type Clock } from "./quotes.ts";
 
@@ -121,8 +124,130 @@ async function assets() {
     if (error) throw new Error(error.message);
     delisted = data?.length ?? 0;
   }
-  return { listed: rows.length, delisted };
+  return { listed: rows.length, delisted, sec: await secTickers() };
 }
+
+// SEC ticker -> CIK map, for market cap and P/E from company filings.
+const SEC_UA = Deno.env.get("SEC_USER_AGENT") ?? "Tradepit stock game admin@tradepit.invalid";
+async function secTickers() {
+  try {
+    const r = await fetch("https://www.sec.gov/files/company_tickers.json", { headers: { "User-Agent": SEC_UA }, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) return `SEC ${r.status}`;
+    const data = await r.json();
+    // deno-lint-ignore no-explicit-any
+    const rows = Object.values(data ?? {}).map((x: any) => ({ ticker: String(x.ticker ?? "").toUpperCase().replace(/-/g, "."), cik: Number(x.cik_str), title: String(x.title ?? "").slice(0, 200) }))
+      .filter((x) => SYM.test(x.ticker) && Number.isInteger(x.cik));
+    const seen = new Set<string>(); const uniq = rows.filter((x) => !seen.has(x.ticker) && seen.add(x.ticker));
+    for (let i = 0; i < uniq.length; i += 1000) {
+      const { error } = await admin.from("mc_sec_ciks").upsert(uniq.slice(i, i + 1000));
+      if (error) return error.message;
+    }
+    return uniq.length;
+  } catch (e) { return e instanceof Error ? e.message : String(e); }
+}
+
+// ---------- Earnings calendar (Nasdaq's public calendar) ----------
+const NASDAQ_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+  "Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/",
+};
+const money = (v: unknown) => {
+  const s = String(v ?? "").trim(); if (!s || /n\/a/i.test(s)) return null;
+  const neg = /^\(.*\)$/.test(s) || s.startsWith("-") || s.startsWith("$-");
+  const n = Number(s.replace(/[^0-9.]/g, "")); return Number.isFinite(n) && s.replace(/[^0-9]/g, "") !== "" ? (neg ? -n : n) : null;
+};
+const mdy = (v: unknown) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(v ?? "")); return m ? `${m[3]}-${m[1]}-${m[2]}` : null; };
+async function earningsDay(date: string) {
+  const r = await fetch(`https://api.nasdaq.com/api/calendar/earnings?date=${date}`, { headers: NASDAQ_HEADERS, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`Nasdaq ${r.status}`);
+  const body = await r.json();
+  const rows = Array.isArray(body?.data?.rows) ? body.data.rows : [];
+  const out = [];
+  for (const x of rows) {
+    const symbol = String(x?.symbol ?? "").trim().toUpperCase().replace(/\//g, ".");
+    if (!SYM.test(symbol)) continue;
+    const t = String(x?.time ?? "");
+    out.push({
+      symbol, report_date: date, time: t.includes("pre-market") ? "bmo" : t.includes("after-hours") ? "amc" : "unknown",
+      name: String(x?.name ?? "").slice(0, 120), fiscal_quarter: String(x?.fiscalQuarterEnding ?? "").slice(0, 20),
+      eps_forecast: money(x?.epsForecast), num_ests: Number.isFinite(Number(x?.noOfEsts)) ? Number(x.noOfEsts) : null,
+      eps_actual: money(x?.eps), surprise_pct: money(x?.surprise),
+      last_year_date: mdy(x?.lastYearRptDt), last_year_eps: money(x?.lastYearEPS),
+      market_cap: money(x?.marketCap), updated_at: new Date().toISOString(),
+    });
+  }
+  return out;
+}
+async function earnings(short: boolean) {
+  const days: string[] = [];
+  const base = Date.now();
+  const [from, to] = short ? [-1, 1] : [-7, 75];
+  for (let i = from; i <= to; i++) {
+    const d = new Date(base + i * 864e5);
+    const wd = d.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short" });
+    if (wd !== "Sat" && wd !== "Sun") days.push(etDate(d));
+  }
+  let saved = 0; const failed: string[] = [];
+  for (let i = 0; i < days.length; i += 4) {
+    await Promise.all(days.slice(i, i + 4).map(async (day) => {
+      try {
+        const rows = await earningsDay(day);
+        // A company that moved its date drops off this day.
+        await admin.from("mc_earnings").delete().eq("report_date", day).not("symbol", "in", `(${rows.map((r) => `"${r.symbol}"`).join(",") || '""'})`);
+        for (let j = 0; j < rows.length; j += 500) {
+          const { error } = await admin.from("mc_earnings").upsert(rows.slice(j, j + 500));
+          if (error) throw new Error(error.message);
+        }
+        saved += rows.length;
+      } catch (e) { failed.push(`${day}: ${e instanceof Error ? e.message : e}`); }
+    }));
+  }
+  await admin.from("mc_earnings").delete().lt("report_date", etDate(new Date(base - 400 * 864e5)));
+  const notified = await rpcNum("mc_notify_earnings");
+  return { days: days.length, saved, failed: failed.slice(0, 5), notified };
+}
+
+// ---------- Email alerts ----------
+// Sends new notifications to players who turned on email alerts, one email per player per run.
+// Brevo (BREVO_API_KEY) or Resend (RESEND_API_KEY), from EMAIL_FROM ("Name <address>").
+const BREVO = Deno.env.get("BREVO_API_KEY") ?? "", RESEND = Deno.env.get("RESEND_API_KEY") ?? "";
+const EMAIL_FROM = Deno.env.get("EMAIL_FROM") ?? "";
+const SITE = Deno.env.get("SITE_URL") ?? "https://ripjuni757.github.io/stocks/";
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+async function sendEmails() {
+  if (!(BREVO || RESEND) || !EMAIL_FROM) return { sent: 0, reason: "email not configured" };
+  const { data, error } = await admin.rpc("mc_pending_emails");
+  if (error) throw new Error(error.message);
+  // deno-lint-ignore no-explicit-any
+  const rows = (data ?? []) as any[];
+  const byUser = new Map<string, typeof rows>();
+  for (const r of rows) (byUser.get(r.user_id) ?? byUser.set(r.user_id, []).get(r.user_id)!).push(r);
+  const m = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(EMAIL_FROM); const fromName = m?.[1] || "Tradepit", fromEmail = m?.[2] || EMAIL_FROM.trim();
+  const done: number[] = []; let sent = 0; const errors: string[] = [];
+  for (const items of byUser.values()) {
+    const to = items[0].email, name = items[0].display_name || "";
+    const subject = items.length === 1 ? items[0].title : `${items[0].title} (+${items.length - 1} more)`;
+    const html = `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;color:#0B111C">
+      <p style="font-weight:700;font-size:18px;margin:0 0 12px">trade<span style="color:#B8892B">pit</span></p>
+      ${items.map((n) => `<div style="border-left:3px solid #D4A73F;padding:6px 0 6px 12px;margin:0 0 12px"><div style="font-weight:600">${esc(n.title)}</div>${n.body ? `<div style="color:#475569;font-size:14px">${esc(n.body)}</div>` : ""}</div>`).join("")}
+      <p><a href="${SITE}" style="color:#B8892B">Open Tradepit</a></p>
+      <p style="color:#64748B;font-size:12px">You're getting this because email alerts are on. Turn them off in Tradepit: account menu, Email alerts.</p></div>`;
+    const text = items.map((n) => `${n.title}\n${n.body ?? ""}`).join("\n\n") + `\n\nOpen Tradepit: ${SITE}\nTurn off email alerts in Tradepit: account menu, Email alerts.`;
+    try {
+      const r = BREVO
+        ? await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": BREVO, "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ sender: { name: fromName, email: fromEmail }, to: [{ email: to, name }], subject, htmlContent: html, textContent: text }), signal: AbortSignal.timeout(15000) })
+        : await fetch("https://api.resend.com/emails", { method: "POST", headers: { "Authorization": `Bearer ${RESEND}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ from: `${fromName} <${fromEmail}>`, to: [to], subject, html, text }), signal: AbortSignal.timeout(15000) });
+      if (!r.ok) { errors.push(`${r.status} ${(await r.text()).slice(0, 120)}`); continue; }
+      done.push(...items.map((n) => Number(n.id))); sent++;
+    } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
+  }
+  if (done.length || rows.length === 0) await admin.rpc("mc_mark_emailed", { p_ids: done });
+  return { sent, errors: errors.slice(0, 3) };
+}
+
+const mail = () => sendEmails().catch((e) => ({ sent: 0, error: e instanceof Error ? e.message : String(e) }));
 
 async function rpcNum(fn: string) {
   const { data, error } = await admin.rpc(fn);
@@ -134,7 +259,7 @@ async function rpcNum(fn: string) {
 // Alpaca's corporate-actions feed, for every symbol held (or with an open order) in a contest that is still running.
 // Each action is applied once, on its effective date, by mc_apply_corporate_action (which records it by id).
 type Action = { id: string; kind: string; symbol: string; date: string; data: Record<string, unknown> };
-const TYPES = "forward_split,reverse_split,cash_dividend,name_change,cash_merger,stock_merger,worthless_removal";
+const TYPES = "forward_split,reverse_split,cash_dividend,stock_dividend,spin_off,name_change,cash_merger,stock_merger,stock_and_cash_merger,worthless_removal";
 
 // Last official close before a date (split-adjusted), for paying cash for fractional shares.
 async function closeBefore(symbol: string, date: string) {
@@ -164,7 +289,7 @@ async function fetchActions(symbols: string[], start: string, end: string) {
   return out;
 }
 
-async function corporateActions(dry: boolean, symbolsParam: string | null, startParam: string | null) {
+async function corporateActions(dry: boolean, symbolsParam: string | null, startParam: string | null, rawOut = false) {
   const today = etDate(new Date());
   let symbols: string[];
   if (symbolsParam) symbols = symbolsParam.toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)).slice(0, 100);
@@ -176,6 +301,7 @@ async function corporateActions(dry: boolean, symbolsParam: string | null, start
   if (!symbols.length) return { symbols: 0, actions: [] };
   const start = startParam && /^\d{4}-\d{2}-\d{2}$/.test(startParam) ? startParam : etDate(new Date(Date.now() - 10 * 864e5));
   const raw = await fetchActions(symbols, start, today);
+  if (dry && rawOut) return { symbols: symbols.length, raw };
   const held = new Set(symbols);
   const list: Action[] = [];
   const id = (k: string, x: Record<string, unknown>, sym: string, date: string) => `${k}:${x.id ?? `${sym}:${date}`}`;
@@ -209,6 +335,24 @@ async function corporateActions(dry: boolean, symbolsParam: string | null, start
     list.push({ id: id("stock_merger", x, x.acquiree_symbol, date), kind: "stock_merger", symbol: x.acquiree_symbol, date, data: { new_symbol: x.acquirer_symbol, ratio: ar / qr } });
   }
   // deno-lint-ignore no-explicit-any
+  for (const x of (raw.stock_dividends ?? []) as any[]) {
+    const rate = num(x.rate);
+    if (!x.symbol || !x.ex_date || !rate || rate <= 0) continue;
+    list.push({ id: id("stock_dividend", x, x.symbol, x.ex_date), kind: "stock_dividend", symbol: x.symbol, date: x.ex_date, data: { rate } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.spin_offs ?? []) as any[]) {
+    const nr = num(x.new_rate), sr = num(x.source_rate);
+    if (!x.source_symbol || !x.new_symbol || !x.ex_date || !nr || !sr) continue;
+    list.push({ id: id("spin_off", x, x.source_symbol, x.ex_date), kind: "spin_off", symbol: x.source_symbol, date: x.ex_date, data: { new_symbol: x.new_symbol, ratio: nr / sr } });
+  }
+  // deno-lint-ignore no-explicit-any
+  for (const x of (raw.stock_and_cash_mergers ?? []) as any[]) {
+    const ar = num(x.acquirer_rate), qr = num(x.acquiree_rate), cash = num(x.cash_rate) ?? 0, date = x.effective_date ?? x.process_date;
+    if (!x.acquiree_symbol || !x.acquirer_symbol || !date || !ar || !qr) continue;
+    list.push({ id: id("stock_merger", x, x.acquiree_symbol, date), kind: "stock_merger", symbol: x.acquiree_symbol, date, data: { new_symbol: x.acquirer_symbol, ratio: ar / qr, cash: cash / qr } });
+  }
+  // deno-lint-ignore no-explicit-any
   for (const x of (raw.worthless_removals ?? []) as any[]) {
     if (!x.symbol || !x.process_date) continue;
     list.push({ id: id("worthless", x, x.symbol, x.process_date), kind: "worthless", symbol: x.symbol, date: x.process_date, data: {} });
@@ -223,6 +367,12 @@ async function corporateActions(dry: boolean, symbolsParam: string | null, start
     if (doneIds.has(a.id)) continue;
     if (a.kind === "split") a.data.price = await closeBefore(a.symbol, a.date);
     if (a.kind === "stock_merger") a.data.price = await closeBefore(String(a.data.new_symbol), a.date);
+    if (a.kind === "stock_dividend") a.data.price = await closeBefore(a.symbol, a.date);
+    if (a.kind === "spin_off") {
+      a.data.price_src = await closeBefore(a.symbol, a.date);
+      const tomorrow = etDate(new Date(Date.parse(a.date + "T12:00:00Z") + 864e5));
+      a.data.price_new = await closeBefore(String(a.data.new_symbol), tomorrow);
+    }
     const { data, error } = await admin.rpc("mc_apply_corporate_action", { p_id: a.id, p_kind: a.kind, p_symbol: a.symbol, p_date: a.date, p_data: a.data });
     applied.push({ ...a, positions: error ? null : data, error: error?.message });
   }
@@ -247,14 +397,20 @@ Deno.serve(async (req) => {
         if (clock?.is_open) filled += await rpcNum("mc_fill_orders");
         alerts += await rpcNum("mc_check_alerts");
       }
-      return json({ rounds, saved, filled, alerts });
+      return json({ rounds, saved, filled, alerts, email: await mail() });
     }
-    if (op === "state") { const clock = await marketState(); return json({ saved: await refreshOnce(await symbolsToRefresh(), clock) }); }
+    if (op === "state") { const clock = await marketState(); return json({ saved: await refreshOnce(await symbolsToRefresh(), clock), email: await mail() }); }
     if (op === "assets") return json(await assets());
     if (op === "actions") {
       const u = new URL(req.url);
-      return json(await corporateActions(u.searchParams.get("dry") === "1", u.searchParams.get("symbols"), u.searchParams.get("start")));
+      const out = await corporateActions(u.searchParams.get("dry") === "1", u.searchParams.get("symbols"), u.searchParams.get("start"), u.searchParams.get("raw") === "1");
+      return json({ ...out, email: await mail() });
     }
+    if (op === "earnings") {
+      const out = await earnings(new URL(req.url).searchParams.get("days") === "short");
+      return json({ ...out, email: await mail() });
+    }
+    if (op === "email") return json(await mail());
     if (op === "snapshot") {
       await refreshOnce(await symbolsToRefresh(), await marketState());
       const snapshots = await rpcNum("mc_snapshot_equity");
@@ -262,7 +418,7 @@ Deno.serve(async (req) => {
       const after = etMinutes(new Date()) >= 16 * 60 + 5 || etMinutes(new Date()) < 9 * 60;
       const expired = after ? await rpcNum("mc_expire_orders") : 0;
       const finalized = after ? await rpcNum("mc_finalize_contests") : 0;
-      return json({ snapshots, expired, finalized });
+      return json({ snapshots, expired, finalized, email: await mail() });
     }
     return json({ error: "Unknown op." }, 400);
   } catch (e) {

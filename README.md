@@ -22,6 +22,10 @@ A live stock market challenge: every US stock and ETF, real-time prices, contest
 - **Limit and stop orders** (`mc_orders`): placed any time, checked against live prices after every refresh (about every 15 seconds in market hours), day or good-till-canceled.
 - **Corporate actions:** each morning `mc-cron?op=actions` reads Alpaca's corporate-actions feed and applies splits (cash for fractional shares), dividends (shorts pay), symbol changes, cash and stock mergers, and worthless removals, once per action, only to shares held before the effective date.
 - **Final standings** are frozen after the last day's close; players get a notification with their finish.
+- **Earnings dates** from Nasdaq's public earnings calendar (refreshed every morning, plus after the morning reports and after the close): an earnings calendar on Markets, upcoming earnings for your holdings, a badge on the stock, and notifications on report day and when results beat or miss.
+- **Market cap, P/E and EPS** from SEC filings (shares outstanding and trailing-12-month diluted EPS, restated for later splits), combined with the live price.
+- **Spin-offs, stock dividends and stock-plus-cash mergers** are applied too.
+- **Email alerts** (opt-in per player, account menu): one email per run with that player's new notifications. Needs an email service key; see below.
 - **Watchlists, price alerts and notifications**, chart indicators (SMA, EMA, Bollinger Bands, VWAP, RSI) and drawn lines, and key stats (52-week range, average volume, returns).
 
 ## Charts
@@ -56,3 +60,14 @@ Orders fill only during regular market hours (9:30 a.m.–4:00 p.m. ET). To allo
 ## Data licensing
 
 Alpaca's free real-time feed is for personal and non-commercial use. A class, club or friend group is fine. A public or commercial site needs a paid data plan with redistribution rights.
+
+## Email alerts setup
+
+Email is off until the server has an email service key. With [Brevo](https://www.brevo.com/) (free plan, no domain needed):
+
+1. Create a Brevo account, verify the sender address you want emails to come from, and create an API key (SMTP & API, then API keys).
+2. In Supabase: Edge Functions, Secrets, add `BREVO_API_KEY` (the key) and `EMAIL_FROM` (for example `Tradepit <you@example.com>`, using the verified sender).
+
+Resend also works (`RESEND_API_KEY` instead of `BREVO_API_KEY`), but it needs your own verified domain to email other people. Players turn emails on in the account menu.
+
+Optional: `SEC_USER_AGENT` sets the contact string sent to SEC EDGAR (SEC asks for a name and email).

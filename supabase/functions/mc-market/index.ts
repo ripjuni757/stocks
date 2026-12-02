@@ -2,7 +2,8 @@
 //   GET ?op=quotes&symbols=AAPL,MSFT   live quotes (cached ~10 s in mc_quotes; marks them watched for 15 min)
 //   GET ?op=bars&symbol=AAPL&range=1D  candles for charts (1D, 5D, 1W, 1M, 3M, 1Y, 5Y): t, o, h, l, c, v
 //   GET ?op=news&symbols=AAPL,TSLA&limit=12  recent headlines (no symbols: market news)
-//   GET ?op=profile&symbol=AAPL        52-week range, average volume and returns from a year of official daily bars
+//   GET ?op=profile&symbol=AAPL        52-week range, average volume, returns, market cap and P/E (SEC filings), earnings dates
+//   GET ?op=features                   which optional features are configured (email alerts)
 //   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildQuotes, type Clock } from "./quotes.ts";
@@ -141,6 +142,96 @@ async function news(symbols: string[], limit: number) {
   return body;
 }
 
+// ---------- Fundamentals from SEC filings ----------
+// Shares outstanding (cover page) and trailing-12-month diluted EPS from XBRL company facts, cached for a week.
+// Market cap = shares x price and P/E = price / EPS are computed with the live price on the page.
+const SEC_UA = Deno.env.get("SEC_USER_AGENT") ?? "Tradepit stock game admin@tradepit.invalid";
+type Fact = { start?: string; end: string; val: number; filed: string; form?: string };
+async function secConcept(cik: number, tax: string, tag: string, unit: string): Promise<Fact[]> {
+  const url = `https://data.sec.gov/api/xbrl/companyconcept/CIK${String(cik).padStart(10, "0")}/${tax}/${tag}.json`;
+  const r = await fetch(url, { headers: { "User-Agent": SEC_UA, "Accept": "application/json" }, signal: AbortSignal.timeout(10000) });
+  if (r.status === 404) return [];
+  if (!r.ok) throw new Error(`SEC ${r.status}`);
+  const body = await r.json();
+  return (body?.units?.[unit] ?? []).filter((f: Fact) => typeof f?.val === "number" && f.end && f.filed);
+}
+const DAY = 864e5;
+const days = (f: Fact) => f.start ? (Date.parse(f.end) - Date.parse(f.start)) / DAY : 0;
+// Trailing twelve months: the latest fiscal year, plus this year's year-to-date, minus last year's same period.
+function ttm(facts: Fact[]) {
+  const best = new Map<string, Fact>();
+  for (const f of facts) if (f.start) { const k = f.start + "|" + f.end; const o = best.get(k); if (!o || f.filed > o.filed) best.set(k, f); }
+  const list = [...best.values()];
+  if (!list.length) return null;
+  const lastEnd = list.reduce((m, f) => f.end > m ? f.end : m, "");
+  const annual = list.filter((f) => days(f) > 350 && days(f) < 380).sort((a, b) => a.end.localeCompare(b.end));
+  const fy = annual[annual.length - 1];
+  const res = (eps: number, f: Fact, filed: string) => ({ eps: Math.round(eps * 10000) / 10000, asOf: f.end, filed });
+  if (fy && fy.end === lastEnd) return res(fy.val, fy, fy.filed);
+  if (fy) {
+    const ytd = list.filter((f) => f.end === lastEnd && f.start && Math.abs(Date.parse(f.start) - Date.parse(fy.end) - DAY) < 10 * DAY).sort((a, b) => days(b) - days(a))[0];
+    if (ytd) {
+      const prior = list.find((f) => Math.abs(Date.parse(f.end) - (Date.parse(ytd.end) - 364 * DAY)) < 15 * DAY && Math.abs(days(f) - days(ytd)) < 15);
+      if (prior) return res(fy.val + ytd.val - prior.val, ytd, ytd.filed);
+    }
+  }
+  // No annual figure to build on: add up the last four quarters.
+  const q = list.filter((f) => days(f) > 80 && days(f) < 100).sort((a, b) => a.end.localeCompare(b.end)).slice(-4);
+  if (q.length === 4 && Date.parse(q[3].end) - Date.parse(q[0].end) < 300 * DAY) return res(q.reduce((a, f) => a + f.val, 0), q[3], q[3].filed);
+  return fy ? res(fy.val, fy, fy.filed) : null;
+}
+function latestShares(facts: Fact[]) {
+  if (!facts.length) return null;
+  const filed = facts.reduce((m, f) => f.filed > m ? f.filed : m, "");
+  const recent = facts.filter((f) => f.filed === filed);
+  const end = recent.reduce((m, f) => f.end > m ? f.end : m, "");
+  const sum = recent.filter((f) => f.end === end).reduce((a, f) => a + f.val, 0);
+  return sum > 0 ? { shares: sum, asOf: end, filed } : null;
+}
+// Splits since a filing, so pre-split share counts and EPS are restated.
+async function splitFactor(symbol: string, since: string) {
+  try {
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const res = await alpaca(DATA, `/v1/corporate-actions?symbols=${encodeURIComponent(symbol)}&types=forward_split,reverse_split&start=${since}&end=${today}&limit=50`);
+    let f = 1;
+    // deno-lint-ignore no-explicit-any
+    for (const x of [...(res?.corporate_actions?.forward_splits ?? []), ...(res?.corporate_actions?.reverse_splits ?? [])] as any[]) {
+      if (x.ex_date > since && num(x.new_rate) && num(x.old_rate)) f *= x.new_rate / x.old_rate;
+    }
+    return f;
+  } catch { return 1; }
+}
+async function fundamentals(symbol: string) {
+  const { data: cached } = await admin.from("mc_fundamentals").select("*").eq("symbol", symbol).maybeSingle();
+  if (cached && Date.now() - Date.parse(cached.updated_at) < 7 * DAY) return cached;
+  const { data: map } = await admin.from("mc_sec_ciks").select("cik").eq("ticker", symbol).maybeSingle();
+  const row: Record<string, unknown> = { symbol, cik: map?.cik ?? null, shares_out: null, shares_as_of: null, eps_ttm: null, eps_as_of: null, updated_at: new Date().toISOString() };
+  if (map?.cik) {
+    try {
+      const [sh, wsh, epsD, epsB] = await Promise.all([
+        secConcept(map.cik, "dei", "EntityCommonStockSharesOutstanding", "shares"),
+        secConcept(map.cik, "us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding", "shares"),
+        secConcept(map.cik, "us-gaap", "EarningsPerShareDiluted", "USD/shares"),
+        secConcept(map.cik, "us-gaap", "EarningsPerShareBasic", "USD/shares"),
+      ]);
+      // Cover-page shares, or the latest quarter's weighted diluted shares if the cover page splits them by class.
+      const shares = latestShares(sh) ?? latestShares(wsh.filter((f) => days(f) > 80 && days(f) < 100));
+      const eps = ttm(epsD.length ? epsD : epsB);
+      const fresh = (d?: string) => !!d && Date.now() - Date.parse(d) < 500 * DAY;
+      if (shares && fresh(shares.asOf)) {
+        const f = await splitFactor(symbol, shares.filed);
+        row.shares_out = Math.round(shares.shares * f); row.shares_as_of = shares.asOf;
+      }
+      if (eps && fresh(eps.asOf)) {
+        const f = await splitFactor(symbol, eps.filed);
+        row.eps_ttm = Math.round(eps.eps / f * 10000) / 10000; row.eps_as_of = eps.asOf;
+      }
+    } catch { if (cached) return cached; }
+  }
+  await admin.from("mc_fundamentals").upsert(row);
+  return row;
+}
+
 // Key statistics from a year of official (consolidated, split-adjusted) daily bars.
 const profileCache = new Map<string, { at: number; body: unknown }>();
 async function profile(symbol: string) {
@@ -155,7 +246,21 @@ async function profile(symbol: string) {
   const year = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4);
   const ytdBase = [...daily].reverse().find((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4) < year)?.c ?? null;
   const recent = daily.slice(-30);
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const [fund, nextE, lastE] = await Promise.all([
+    fundamentals(symbol).catch(() => null),
+    admin.from("mc_earnings").select("*").eq("symbol", symbol).gte("report_date", today).order("report_date").limit(1).then((r) => r.data?.[0] ?? null),
+    admin.from("mc_earnings").select("*").eq("symbol", symbol).not("eps_actual", "is", null).lte("report_date", today).order("report_date", { ascending: false }).limit(1).then((r) => r.data?.[0] ?? null),
+  ]);
+  const shares = num(Number(fund?.shares_out)) || null, eps = fund?.eps_ttm == null ? null : Number(fund.eps_ttm);
+  const marketCapFallback = Number(nextE?.market_cap ?? lastE?.market_cap) || null;
+  const pick = (e: Record<string, unknown> | null) => e && ({ date: e.report_date, time: e.time, fiscal_quarter: e.fiscal_quarter, eps_forecast: e.eps_forecast == null ? null : Number(e.eps_forecast),
+    eps_actual: e.eps_actual == null ? null : Number(e.eps_actual), surprise_pct: e.surprise_pct == null ? null : Number(e.surprise_pct), last_year_eps: e.last_year_eps == null ? null : Number(e.last_year_eps) });
   const body = {
+    shares_out: shares, eps_ttm: eps, eps_as_of: fund?.eps_as_of ?? null,
+    market_cap: shares && last ? Math.round(shares * last) : marketCapFallback,
+    pe: eps && eps > 0 && last ? Math.round(last / eps * 100) / 100 : null,
+    next_earnings: pick(nextE), last_earnings: pick(lastE),
     symbol, name: meta?.name ?? "", exchange: meta?.exchange ?? "", tradable: meta?.tradable ?? null,
     high52: daily.length ? Math.max(...daily.map((b) => b.h)) : null,
     low52: daily.length ? Math.min(...daily.map((b) => b.l)) : null,
@@ -187,6 +292,7 @@ Deno.serve(async (req) => {
       if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
       return json(await profile(symbol), 200, "public, max-age=600");
     }
+    if (op === "features") return json({ email: !!((Deno.env.get("BREVO_API_KEY") || Deno.env.get("RESEND_API_KEY")) && Deno.env.get("EMAIL_FROM")) }, 200, "public, max-age=300");
     if (op === "news") {
       const symbols = [...new Set((url.searchParams.get("symbols") ?? "").toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)))].slice(0, 30);
       const limit = Math.max(1, Math.min(30, Number(url.searchParams.get("limit")) || 12));

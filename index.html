@@ -88,6 +88,11 @@
       </div>
     </div>
     <section class="card">
+      <div class="sec-h"><h2>Earnings calendar</h2><span class="t3 hide-sm" id="ec-note">Biggest companies first · times are New York</span></div>
+      <div class="tabs ec-tabs" id="ec-tabs"></div>
+      <div id="ec-list"></div>
+    </section>
+    <section class="card">
       <div class="sec-h"><h2>Market news</h2><span class="t3">Headlines on the biggest companies and index funds</span></div>
       <div id="ov-news"></div>
     </section>
@@ -100,7 +105,7 @@
         <div class="sym-id"><h1 id="s-sym">SPY</h1><span class="t2" id="s-name"></span>
           <span class="sym-acts"><button type="button" class="icon-btn star" id="s-star" aria-pressed="false" title="Add to watchlist" aria-label="Add to watchlist"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8L12 3.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></button><button type="button" class="icon-btn" id="s-alert" title="Price alerts" aria-label="Price alerts"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 8v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button></span>
         </div>
-        <div class="sym-px"><span class="px" id="s-last"></span><span class="ch" id="s-chg"></span></div>
+        <div class="sym-px"><span class="px" id="s-last"></span><span class="ch" id="s-chg"></span><button type="button" class="earn-chip" id="s-earn" hidden></button></div>
         <div class="sym-meta"><span class="mstat" id="s-status"><span class="dot"></span><span></span></span><span class="t3" id="s-asof"></span></div>
       </div>
       <div class="toolbar">
