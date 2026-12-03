@@ -63,6 +63,7 @@
         <button type="button" class="icon-btn" id="bell" aria-label="Notifications" aria-haspopup="true"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="badge" id="bell-n" hidden></span></button>
         <div class="notif" id="notif" hidden></div>
       </div>
+      <button type="button" class="icon-btn" id="gear" aria-label="Settings" title="Settings and market terminology"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
       <div class="me" id="account"></div>
     </div>
   </header>
@@ -120,6 +121,7 @@
       </div>
       <div class="chart-box"><div id="chart"></div><div class="chart-note" id="chart-note" hidden></div><div class="draw-hint" id="draw-hint" hidden>Click the chart to place a line · Esc to cancel</div></div>
       <div class="rsi-box" id="rsi-box" hidden><span class="rsi-l t3">RSI 14</span><div id="rsi"></div></div>
+      <section class="ovw" id="ovw" aria-label="Company overview"></section>
       <div class="dock">
         <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="orders">Orders</button><button data-d="stats">Key stats</button><button data-d="news">News</button></div>
         <div class="dock-body" id="dock"></div>
@@ -207,14 +209,64 @@
             <div><button class="btn btn-gold" type="submit" id="h-submit">Create contest</button></div>
           </form>
         </section>
-        <section class="card">
-          <div class="sec-h"><h2>Trader name</h2></div>
-          <form class="form pad" id="name-form" novalidate>
-            <label class="field"><span>Shown on leaderboards</span><input id="n-name" maxlength="32" placeholder="Blue Chip Betty"></label>
-            <p class="form-msg" id="n-msg"></p>
-            <div><button class="btn btn-ghost" type="submit" id="n-submit">Save</button></div>
-          </form>
-        </section>
+
+      </div>
+    </div>
+  </section>
+
+  <section class="view page" id="v-settings" hidden>
+    <div class="page-h"><div><h1>Settings</h1><p class="t2">Your account, notifications, and a plain-English guide to market terms.</p></div></div>
+    <div class="set-wrap">
+      <nav class="set-tabs" id="set-tabs" aria-label="Settings sections">
+        <button type="button" data-tab="account">Account</button>
+        <button type="button" data-tab="notifications">Notifications</button>
+        <button type="button" data-tab="terms">Market terminology</button>
+      </nav>
+      <div class="set-body">
+        <div class="set-pane" id="set-account">
+          <section class="card">
+            <div class="sec-h"><h2>Trader name</h2></div>
+            <form class="form pad" id="name-form" novalidate>
+              <label class="field"><span>Shown on leaderboards</span><input id="n-name" maxlength="32" placeholder="Blue Chip Betty"></label>
+              <p class="form-msg" id="n-msg"></p>
+              <div><button class="btn btn-ghost" type="submit" id="n-submit">Save</button></div>
+            </form>
+          </section>
+          <section class="card">
+            <div class="sec-h"><h2>Sign-in</h2></div>
+            <div class="pad set-rows" id="set-signin"></div>
+          </section>
+        </div>
+        <div class="set-pane" id="set-notifications" hidden>
+          <section class="card">
+            <div class="sec-h"><h2>Email alerts</h2></div>
+            <div class="pad set-rows" id="set-email"></div>
+          </section>
+          <section class="card">
+            <div class="sec-h"><h2>Price alerts</h2><button type="button" class="btn btn-ghost btn-sm" id="set-new-alert">New alert</button></div>
+            <div id="set-alerts"></div>
+          </section>
+          <section class="card">
+            <div class="sec-h"><h2>What you'll be notified about</h2></div>
+            <ul class="pad set-list t2">
+              <li>Limit and stop orders that fill, or that couldn't fill and why</li>
+              <li>Price alerts you set</li>
+              <li>Earnings: the morning a stock you hold or watch reports, and whether it beat or missed</li>
+              <li>Dividends, splits, spin-offs, mergers and symbol changes in stocks you hold</li>
+              <li>Final results when a contest ends</li>
+            </ul>
+          </section>
+        </div>
+        <div class="set-pane" id="set-terms" hidden>
+          <section class="card">
+            <div class="sec-h"><h2>Market terminology</h2><span class="t3" id="gl-count"></span></div>
+            <div class="pad gl-tools">
+              <label class="search gl-search"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input id="gl-q" type="search" placeholder="Search terms, like P/E or short selling" aria-label="Search market terms"></label>
+              <div class="tabs gl-cats" id="gl-cats"></div>
+            </div>
+            <div id="gl-list"></div>
+          </section>
+        </div>
       </div>
     </div>
   </section>
@@ -254,10 +306,12 @@
   <div class="dlg-h"><h2 id="player-title">Player</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
   <div id="player-body"></div>
 </dialog>
+<div class="term-pop" id="term-pop" hidden role="dialog" aria-live="polite"></div>
 <div class="toast" id="toast" hidden role="status"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="lib/lightweight-charts.standalone.production.js"></script>
+<script src="glossary.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
 </body>

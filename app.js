@@ -277,7 +277,8 @@ function renderTop() {
   if (!S.user) { box.replaceChildren(); return; }
   const menu = h('div', { class: 'menu', hidden: true },
     h('div', { class: 'who' }, h('b', null, name || 'Trader'), h('span', null, S.user.email || '')),
-    h('button', { type: 'button', onclick: () => { menu.hidden = true; go('contests'); setTimeout(() => $('#n-name').focus(), 60); } }, 'Change trader name'),
+    h('button', { type: 'button', onclick: () => { menu.hidden = true; go('settings'); } }, 'Settings'),
+    h('button', { type: 'button', onclick: () => { menu.hidden = true; go('settings/terms'); } }, 'Market terminology'),
     h('button', { type: 'button', onclick: () => { menu.hidden = true; openAlerts(); } }, 'Price alerts'),
     h('button', { type: 'button', id: 'email-toggle', onclick: e => { e.stopPropagation(); toggleEmail(); } }, emailLabel()),
     h('button', { type: 'button', onclick: () => { menu.hidden = true; $('#about-dlg').showModal(); } }, 'How prices work'),
@@ -507,10 +508,6 @@ function renderDock() {
     const pos52 = pr?.high52 && pr?.low52 && q ? (q.price - pr.low52) / ((pr.high52 - pr.low52) || 1) : null;
     fillEl(box, h('dl', { class: 'kv', style: 'margin:0' },
       kv('Open', pnum(q?.open)), kv('Day high', pnum(q?.high)), kv('Day low', pnum(q?.low)), kv('Prev close', pnum(q?.prev)),
-      kv('Market cap', mcapOf(pr, q)), kv('P/E (trailing 12 mo)', peOf(pr, q)), kv('EPS (trailing 12 mo)', pr?.eps_ttm != null ? (pr.eps_ttm < 0 ? '−$' : '$') + Math.abs(pr.eps_ttm).toFixed(2) : '–'),
-      kv('Next earnings', pr?.next_earnings ? earnDate(pr.next_earnings) : pr ? 'Not scheduled yet' : '–'),
-      kv('EPS estimate', pr?.next_earnings?.eps_forecast != null ? '$' + pr.next_earnings.eps_forecast.toFixed(2) : '–'),
-      kv('Last report', pr?.last_earnings ? lastReport(pr.last_earnings) : '–', pr?.last_earnings?.eps_forecast != null ? tone(pr.last_earnings.eps_actual - pr.last_earnings.eps_forecast) : ''),
       kv('52-week high', pnum(pr?.high52)), kv('52-week low', pnum(pr?.low52)),
       kv('Avg volume (30 days)', pr?.avg_volume ? compact.format(pr.avg_volume) : '–'), kv('Exchange', pr?.exchange || '–'),
       kv('1 month', r(pr?.ret_1m), tone(pr?.ret_1m || 0)), kv('3 months', r(pr?.ret_3m), tone(pr?.ret_3m || 0)),
@@ -1522,12 +1519,202 @@ async function toggleEmail() {
 }
 if (configured) market('features').then(f => { S.features = f; accountSig = ''; render(); }).catch(() => {});
 
+/* ---------- Term help: "?" buttons with plain-English definitions ---------- */
+const GL = (window.TP_GLOSSARY || []);
+const GLX = new Map(GL.map(t => [t.id, t]));
+function termBtn(id) {
+  if (!GLX.has(id)) return null;
+  return h('button', { type: 'button', class: 'qmark', 'aria-label': 'What is ' + GLX.get(id).term + '?', onclick: e => { e.stopPropagation(); showTerm(id, e.currentTarget); } }, '?');
+}
+function showTerm(id, anchor) {
+  const t = GLX.get(id); const pop = $('#term-pop'); if (!t) return;
+  pop.replaceChildren(h('b', null, t.term), h('p', null, t.def), t.ex ? h('p', { class: 't2' }, h('i', null, 'Example: '), t.ex) : null,
+    h('button', { type: 'button', class: 'link-btn', onclick: () => { pop.hidden = true; go('settings/terms/' + id); } }, 'See all market terms →'));
+  pop.hidden = false;
+  const r = anchor.getBoundingClientRect(), w = Math.min(320, innerWidth - 24);
+  pop.style.width = w + 'px';
+  pop.style.left = Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2)) + 'px';
+  const below = r.bottom + 8, ph = pop.offsetHeight;
+  pop.style.top = (below + ph > innerHeight - 8 ? Math.max(8, r.top - ph - 8) : below) + 'px';
+}
+$('#term-pop').addEventListener('click', e => e.stopPropagation());
+document.addEventListener('click', () => { $('#term-pop').hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#term-pop').hidden = true; });
+window.addEventListener('scroll', () => { $('#term-pop').hidden = true; }, { passive: true });
+const label = (text, id) => h('span', { class: 'lbl' }, text, termBtn(id));
+
+/* ---------- Company overview under the chart ---------- */
+const pctTxt = (v, d = 1) => v == null || !Number.isFinite(v) ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(d) + '%';
+const growth = (a, b) => a != null && b != null && b > 0 ? a / b - 1 : null;
+const money2 = v => v == null ? '–' : (v < 0 ? '−$' : '$') + Math.abs(v).toFixed(2);
+function qLabel(q) { const m = /^(\w{3})\w*\s+(\d{4})$/.exec(String(q || '').trim()); return m ? `${m[1]} ${m[2]}` : (q || ''); }
+function dividendInfo(pr, price) {
+  const list = (pr?.dividends || []).filter(d => d.rate > 0 && !d.special);
+  if (!list.length || !price) return null;
+  let perYear = list.length;
+  if (list.length >= 2) {
+    const gaps = []; for (let i = 1; i < list.length; i++) gaps.push((Date.parse(list[i - 1].ex_date) - Date.parse(list[i].ex_date)) / 864e5);
+    gaps.sort((a, b) => a - b); const g = gaps[Math.floor(gaps.length / 2)];
+    perYear = g < 45 ? 12 : g < 135 ? 4 : g < 270 ? 2 : 1;
+  }
+  const annual = list[0].rate * perYear;
+  return { annual, yield: annual / price, perYear, last: list[0] };
+}
+function ovRow(lbl, termId, value, sub, cls = '') {
+  return h('div', { class: 'ov-row' }, label(lbl, termId), h('span', { class: 'ov-v num ' + cls }, value, sub ? h('small', null, sub) : null));
+}
+let ovwKey = '';
+function renderOverviewPanel() {
+  const box = $('#ovw'); const pr = stockProfile(S.sym); const q = qv(S.sym); const price = q?.price;
+  if (!pr) { if (ovwKey !== 'loading' + S.sym) { ovwKey = 'loading' + S.sym; box.replaceChildren(h('div', { class: 'ovw-grid' }, Array.from({ length: 4 }, () => h('div', { class: 'ov-card' }, h('div', { class: 'skel', style: 'width:50%' }), h('div', { class: 'skel', style: 'margin-top:12px' }), h('div', { class: 'skel', style: 'width:70%;margin-top:8px' }))))); } return; }
+  const key = S.sym + '|' + (price ? price.toFixed(2) : '') + '|' + (pr.as_of || '');
+  if (key === ovwKey) return;
+  ovwKey = key;
+  const isFund = pr.eps_ttm == null && pr.revenue_ttm == null && !(pr.history || []).length;
+  const mcap = pr.shares_out && price ? pr.shares_out * price : pr.market_cap;
+  const pe = pr.eps_ttm > 0 && price ? price / pr.eps_ttm : null;
+  const fy = (pr.forecast_yearly || [])[0];
+  const fpe = fy?.eps > 0 && price ? price / fy.eps : null;
+  const epsGrowth = growth(pr.eps_ttm, pr.eps_prev_ttm);
+  const fwdGrowth = (pr.growth_forecast || [])[0]?.pct;
+  const peg = pr.peg_forward > 0 ? pr.peg_forward : pe && fwdGrowth > 0 ? pe / fwdGrowth : pe && epsGrowth > 0 ? pe / (epsGrowth * 100) : null;
+  const div = dividendInfo(pr, price);
+  const cards = [];
+
+  // Latest earnings
+  const lr = pr.latest_report; const hist = (pr.history || []).slice(0, 4).reverse();
+  const ne = pr.next_earnings; const nq = (pr.forecast_quarterly || [])[0];
+  if (isFund) {
+    cards.push(h('div', { class: 'ov-card' }, h('h3', null, label('Earnings', 'earnings')),
+      h('p', { class: 't2 ov-note' }, `${S.sym} is a fund (ETF), which holds many stocks at once. Funds don't report earnings, so earnings results, P/E and PEG don't apply. Its price follows the stocks it holds.`)));
+  } else {
+    const diff = lr && lr.eps != null && lr.estimate != null ? lr.eps - lr.estimate : null;
+    const verdict = diff == null ? null : Math.abs(diff) < 0.005 ? ['Met estimates', 'flat'] : diff > 0 ? ['Beat by ' + (lr.surprise_pct != null ? Math.abs(lr.surprise_pct).toFixed(1) + '%' : money2(diff)), 'up'] : ['Missed by ' + (lr.surprise_pct != null ? Math.abs(lr.surprise_pct).toFixed(1) + '%' : money2(-diff)), 'down'];
+    cards.push(h('div', { class: 'ov-card' },
+      h('h3', null, label('Latest earnings report', 'earnings-report')),
+      lr ? h('div', null,
+        h('div', { class: 't3 ov-sub' }, `Quarter ended ${qLabel(lr.quarter)} · reported ${lr.date ? fmtDate(lr.date, { month: 'short', day: 'numeric', year: 'numeric' }) : '–'}`),
+        h('div', { class: 'ov-big' }, h('span', { class: 'num' }, money2(lr.eps)), h('span', { class: 't3' }, ' EPS'), verdict ? h('span', { class: 'pill ' + verdict[1] }, verdict[0]) : null, termBtn('beat-miss')),
+        h('div', { class: 't2 ov-sub' }, lr.estimate != null ? `Analysts expected ${money2(lr.estimate)}.` : '', lr.move != null ? h('span', null, ' Stock moved ', h('b', { class: tone(lr.move) }, pctTxt(lr.move)), ' around the report.') : null),
+        hist.length > 1 ? h('div', { class: 'ov-hist', role: 'list', 'aria-label': 'Last quarters: actual vs expected EPS' }, hist.map(x => {
+          const d = x.eps != null && x.estimate != null ? x.eps - x.estimate : null;
+          return h('div', { class: 'ov-q', role: 'listitem', title: `${qLabel(x.quarter)}: EPS ${money2(x.eps)} vs ${money2(x.estimate)} expected` },
+            h('span', { class: 't3' }, qLabel(x.quarter).replace(/ 20(\d\d)$/, " '$1")), h('b', { class: 'num' }, money2(x.eps)),
+            h('span', { class: 'pill sm ' + (d == null ? 'flat' : d > 0.004 ? 'up' : d < -0.004 ? 'down' : 'flat') }, d == null ? '–' : d > 0.004 ? 'Beat' : d < -0.004 ? 'Miss' : 'Met'));
+        })) : null)
+        : h('p', { class: 't2 ov-note' }, 'No recent earnings report on file.'),
+      h('div', { class: 'ov-next' }, h('span', { class: 't3' }, 'Next report: '),
+        ne ? h('b', null, earnDate(ne)) : h('span', null, 'date not announced yet'),
+        (ne?.eps_forecast ?? nq?.eps) != null ? h('span', { class: 't2' }, ` · estimate ${money2(ne?.eps_forecast ?? nq.eps)}${nq ? ` (${nq.analysts || '?'} analysts)` : ''}`) : null)));
+  }
+
+  // Valuation
+  cards.push(h('div', { class: 'ov-card' }, h('h3', null, isFund ? label('Fund stats', 'etf') : label('Valuation', 'valuation')),
+    isFund && !mcap ? null : ovRow('Market cap', 'market-cap', mcap ? bigMoney(mcap) : '–'),
+    isFund ? null : ovRow('P/E ratio', 'pe-ratio', pr.eps_ttm != null && pr.eps_ttm <= 0 ? 'n/a' : pe ? pe.toFixed(1) : '–', pr.eps_ttm != null && pr.eps_ttm <= 0 ? 'losing money' : 'last 12 months'),
+    isFund ? null : ovRow('Forward P/E', 'forward-pe', fpe ? fpe.toFixed(1) : '–', fy ? 'FY ' + qLabel(fy.period) : ''),
+    isFund ? null : ovRow('PEG ratio', 'peg-ratio', peg ? peg.toFixed(2) : '–', peg ? (peg < 1 ? 'cheap for its growth' : peg <= 2 ? 'about fair for its growth' : 'pricey for its growth') : ''),
+    isFund ? null : ovRow('Price / sales', 'ps-ratio', mcap && pr.revenue_ttm > 0 ? (mcap / pr.revenue_ttm).toFixed(1) : '–'),
+    isFund ? null : ovRow('Price / book', 'pb-ratio', mcap && pr.equity > 0 ? (mcap / pr.equity).toFixed(1) : pr.equity != null && pr.equity <= 0 ? 'n/a' : '–'),
+    ovRow('Dividend yield', 'dividend-yield', div ? (div.yield * 100).toFixed(2) + '%' : 'None', div ? `${money2(div.annual)} a year` : 'no dividend in the last year'),
+    ovRow('Beta', 'beta', pr.beta != null ? pr.beta.toFixed(2) : '–', pr.beta != null ? (pr.beta > 1.3 ? 'swings more than the market' : pr.beta < 0.7 ? 'calmer than the market' : 'moves like the market') : '')));
+
+  // Growth & profitability
+  if (!isFund) {
+    const revG = growth(pr.revenue_ttm, pr.revenue_prev_ttm), niG = growth(pr.net_income_ttm, pr.net_income_prev_ttm);
+    const margin = pr.revenue_ttm > 0 && pr.net_income_ttm != null ? pr.net_income_ttm / pr.revenue_ttm : null;
+    cards.push(h('div', { class: 'ov-card' }, h('h3', null, label('Growth & profits', 'growth-rate'), h('span', { class: 't3 ov-tag' }, 'last 12 months')),
+      ovRow('Revenue', 'revenue', pr.revenue_ttm ? bigMoney(pr.revenue_ttm) : '–', revG != null ? h('span', { class: tone(revG) }, pctTxt(revG) + ' YoY') : ''),
+      ovRow('Net income', 'net-income', pr.net_income_ttm != null ? (pr.net_income_ttm < 0 ? '−' : '') + bigMoney(Math.abs(pr.net_income_ttm)) : '–', niG != null ? h('span', { class: tone(niG) }, pctTxt(niG) + ' YoY') : ''),
+      ovRow('Profit margin', 'profit-margin', margin != null ? (margin * 100).toFixed(1) + '%' : '–'),
+      ovRow('EPS', 'eps', money2(pr.eps_ttm), epsGrowth != null ? h('span', { class: tone(epsGrowth) }, pctTxt(epsGrowth) + ' YoY') : 'diluted'),
+      ovRow('Expected EPS growth', 'growth-rate', fwdGrowth != null ? pctTxt(fwdGrowth / 100) : '–', (pr.growth_forecast || [])[0] ? 'next fiscal year' : ''),
+      h('div', { class: 't3 ov-foot' }, 'From SEC filings' + (pr.revenue_as_of ? ' through ' + fmtDate(pr.revenue_as_of, { month: 'short', day: 'numeric', year: 'numeric' }) : '') + '.')));
+
+    // Analyst estimates
+    const rows = [...(pr.forecast_quarterly || []).slice(0, 2).map(r => ({ ...r, kind: 'Quarter' })), ...(pr.forecast_yearly || []).slice(0, 2).map(r => ({ ...r, kind: 'Year' }))];
+    cards.push(h('div', { class: 'ov-card' }, h('h3', null, label('Analyst EPS estimates', 'consensus')),
+      rows.length ? h('table', { class: 'ov-tbl' },
+        h('thead', null, h('tr', null, h('th', null, 'Period'), h('th', { class: 'r' }, 'Estimate'), h('th', { class: 'r hide-sm' }, 'Range'), h('th', { class: 'r' }, h('span', { class: 'lbl' }, 'Revisions', termBtn('estimate-revisions'))))),
+        h('tbody', null, rows.map(r => h('tr', null,
+          h('td', null, (r.kind === 'Quarter' ? 'Q ending ' : 'FY ending ') + qLabel(r.period), h('span', { class: 'co' }, (r.analysts ?? '?') + ' analysts')),
+          h('td', { class: 'r num' }, money2(r.eps)),
+          h('td', { class: 'r num t2 hide-sm' }, r.low != null && r.high != null ? `${money2(r.low)}–${money2(r.high)}` : '–'),
+          h('td', { class: 'r num' }, h('span', { class: 'up' }, '↑' + (r.up ?? 0)), ' ', h('span', { class: 'down' }, '↓' + (r.down ?? 0)))))))
+        : h('p', { class: 't2 ov-note' }, 'No analyst estimates available for this company.'),
+      h('div', { class: 't3 ov-foot' }, 'Consensus of professional analysts (Zacks, via Nasdaq). Estimates use adjusted EPS.')));
+  }
+  box.replaceChildren(h('div', { class: 'ovw-h' }, h('h2', null, isFund ? 'Fund overview' : 'Company overview'), h('span', { class: 't3' }, 'Tap any ', h('span', { class: 'qmark static' }, '?'), ' for a plain-English explanation')),
+    h('div', { class: 'ovw-grid' + (isFund ? ' fund' : '') }, cards));
+}
+
+/* ---------- Settings ---------- */
+S.setTab = S.setTab || 'account'; S.termFocus = S.termFocus || '';
+let glKey = '', glCat = 'All';
+$('#set-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) go('settings/' + b.dataset.tab); });
+$('#gear').addEventListener('click', () => go('settings'));
+$('#gl-q').addEventListener('input', () => { S.termFocus = ''; renderGlossary.lastFocus = ''; renderGlossary(); });
+$('#set-new-alert').addEventListener('click', () => openAlerts());
+function renderSettings() {
+  $$('#set-tabs button').forEach(b => b.setAttribute('aria-current', String(b.dataset.tab === S.setTab)));
+  ['account', 'notifications', 'terms'].forEach(t => $('#set-' + t).hidden = t !== S.setTab);
+  if (S.setTab === 'account') {
+    const nm = $('#n-name'); if (document.activeElement !== nm && !nm.dataset.touched) nm.value = S.profile?.display_name || '';
+    const rows = $('#set-signin');
+    if (rows.dataset.uid !== (S.user?.id || '')) {
+      rows.dataset.uid = S.user?.id || '';
+      rows.replaceChildren(
+        h('div', { class: 'set-row' }, h('span', { class: 't2' }, 'Email'), h('b', null, S.user?.email || '–')),
+        h('div', { class: 'set-row' }, h('span', { class: 't2' }, 'Password'), h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async e => {
+          const btn = e.currentTarget; btn.disabled = true;
+          const { error } = await sb.auth.resetPasswordForEmail(S.user.email, { redirectTo: location.origin + location.pathname });
+          btn.disabled = false; toast(error ? error.message : 'Password reset link sent to ' + S.user.email + '.');
+        } }, 'Email me a reset link')),
+        h('div', { class: 'set-row' }, h('span', { class: 't2' }, 'How prices work'), h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => $('#about-dlg').showModal() }, 'Read')),
+        h('div', { class: 'set-row' }, h('span', { class: 't2' }, 'Session'), h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { await sb.auth.signOut(); } }, 'Log out')));
+    }
+  } else if (S.setTab === 'notifications') {
+    const on = !!S.profile?.email_alerts, ready = !S.features || S.features.email;
+    $('#set-email').replaceChildren(
+      h('label', { class: 'set-row switch-row' }, h('span', null, h('b', null, 'Email me alerts'), h('span', { class: 't2 block' }, ready ? `Sent to ${S.user?.email || 'your email'}, at most one email per update.` : 'Email isn’t set up on this site yet. The site owner needs to add an email service key (see the README).')),
+        h('input', { type: 'checkbox', class: 'switch', checked: on, disabled: !ready, onchange: () => toggleEmail().then(() => render()) })));
+    const list = S.alerts.slice().sort((a, b) => a.symbol.localeCompare(b.symbol) || a.price - b.price);
+    $('#set-alerts').replaceChildren(list.length ? h('div', null, list.map(a => h('div', { class: 'dlg-row' },
+      h('span', null, h('b', { class: 'sym' }, a.symbol), ' ' + (a.direction === 'above' ? 'at or above ' : 'at or below '), h('span', { class: 'num' }, pfmt(a.price))),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async e => { const btn = e.currentTarget; btn.disabled = true; const { error } = await sb.from('mc_alerts').delete().eq('id', a.id); if (error) { toast(error.message); btn.disabled = false; return; } S.alerts = S.alerts.filter(x => x.id !== a.id); render(); } }, 'Delete'))))
+      : h('div', { class: 'empty-row' }, 'No active price alerts. Use the bell next to a stock’s name on the Trade page, or “New alert” here.'));
+  } else renderGlossary();
+}
+function renderGlossary() {
+  // A link to a specific term clears any search or category that would hide it.
+  if (S.termFocus && GLX.has(S.termFocus) && S.termFocus !== renderGlossary.lastFocus) { $('#gl-q').value = ''; glCat = 'All'; }
+  renderGlossary.lastFocus = S.termFocus;
+  const q = $('#gl-q').value.trim().toLowerCase();
+  const cats = ['All', ...new Set(GL.map(t => t.cat))];
+  const key = q + '|' + glCat + '|' + S.termFocus;
+  if (key === glKey) return;
+  glKey = key;
+  $('#gl-cats').replaceChildren(...cats.map(c => h('button', { type: 'button', 'aria-pressed': String(c === glCat), onclick: () => { glCat = c; S.termFocus = ''; renderGlossary(); } }, c)));
+  const match = t => (glCat === 'All' || t.cat === glCat) && (!q || (t.term + ' ' + t.def + ' ' + (t.ex || '')).toLowerCase().includes(q));
+  const items = GL.filter(match);
+  $('#gl-count').textContent = items.length === GL.length ? GL.length + ' terms' : `${items.length} of ${GL.length} terms`;
+  const groups = new Map(); for (const t of items) (groups.get(t.cat) || groups.set(t.cat, []).get(t.cat)).push(t);
+  $('#gl-list').replaceChildren(...(items.length ? [...groups].map(([cat, list]) => h('div', { class: 'gl-group' },
+    h('h3', null, cat),
+    h('dl', null, list.map(t => h('div', { class: 'gl-item' + (t.id === S.termFocus ? ' focus' : ''), id: 'gl-' + t.id },
+      h('dt', null, t.term), h('dd', null, t.def, t.ex ? h('span', { class: 'gl-ex' }, h('b', null, 'Example: '), t.ex) : null))))))
+    : [h('div', { class: 'empty-row' }, 'No terms match “' + q + '”.')]));
+  if (S.termFocus) requestAnimationFrame(() => { const el = $('#gl-' + S.termFocus); if (el) el.scrollIntoView({ block: 'center' }); });
+}
+
 /* ---------- Routing & render ---------- */
-const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'contests'];
+const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'contests', 'settings'];
 function go(v) { if (location.hash !== '#' + v) location.hash = v; else show(v); }
 function show(v) {
   const prev = S.view;
-  S.view = VIEWS.includes(v) ? v : 'markets';
+  const [base, sub, term] = String(v || '').split('/');
+  if (base === 'settings') { S.setTab = ['account', 'notifications', 'terms'].includes(sub) ? sub : 'account'; S.termFocus = term || ''; }
+  S.view = VIEWS.includes(base) ? base : 'markets';
   VIEWS.forEach(x => $('#v-' + x).hidden = x !== S.view);
   if (S.view !== 'portfolio' && pChart) { pChart.remove(); pChart = null; }
   if (S.view !== 'leaderboard') { if (lbChart) lbChart.remove(); lbChart = null; lbHistEl = null; lbHistKey = ''; histLoaded = ''; }
@@ -1550,9 +1737,10 @@ function render() {
     if (!S.user) { renderLogin(); S.flash.clear(); return; }
     renderTop(); renderNotice();
     if (S.view === 'markets') renderOverview();
-    else if (S.view === 'trade') { renderSymbol(); renderToolbar(); renderAcct(); renderTicket(); renderWatchlist(); renderDock(); }
+    else if (S.view === 'trade') { renderSymbol(); renderToolbar(); renderOverviewPanel(); renderAcct(); renderTicket(); renderWatchlist(); renderDock(); }
     else if (S.view === 'portfolio') renderPortfolio();
     else if (S.view === 'leaderboard') renderLeaderboard();
+    else if (S.view === 'settings') renderSettings();
     else renderContests();
     S.flash.clear();
   });
@@ -1566,7 +1754,7 @@ function render() {
 })();
 setAuthMode('in');
 takeJoinHash();
-S.view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'markets';
+{ const [b, sub, term] = location.hash.slice(1).split('/'); S.view = VIEWS.includes(b) ? b : 'markets'; if (b === 'settings') { S.setTab = sub || 'account'; S.termFocus = term || ''; } }
 if (S.pendingJoin) $('#auth-lede').textContent = 'Log in or create an account to join the contest you were invited to.';
 VIEWS.forEach(x => $('#v-' + x).hidden = x !== S.view);
 if (!configured) { $('#boot').textContent = 'This copy of Tradepit isn’t connected to its database yet.'; }

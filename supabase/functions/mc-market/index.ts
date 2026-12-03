@@ -2,7 +2,8 @@
 //   GET ?op=quotes&symbols=AAPL,MSFT   live quotes (cached ~10 s in mc_quotes; marks them watched for 15 min)
 //   GET ?op=bars&symbol=AAPL&range=1D  candles for charts (1D, 5D, 1W, 1M, 3M, 1Y, 5Y): t, o, h, l, c, v
 //   GET ?op=news&symbols=AAPL,TSLA&limit=12  recent headlines (no symbols: market news)
-//   GET ?op=profile&symbol=AAPL        52-week range, average volume, returns, market cap and P/E (SEC filings), earnings dates
+//   GET ?op=profile&symbol=AAPL        company overview: price stats, valuation (SEC filings), earnings history and
+//                                      analyst estimates (Nasdaq), dividends, beta
 //   GET ?op=features                   which optional features are configured (email alerts)
 //   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -143,8 +144,8 @@ async function news(symbols: string[], limit: number) {
 }
 
 // ---------- Fundamentals from SEC filings ----------
-// Shares outstanding (cover page) and trailing-12-month diluted EPS from XBRL company facts, cached for a week.
-// Market cap = shares x price and P/E = price / EPS are computed with the live price on the page.
+// Shares outstanding, trailing-12-month (TTM) diluted EPS, revenue and net income, and shareholders' equity from
+// XBRL company facts, cached for a week. Market cap, P/E, P/S and P/B are computed with the live price on the page.
 const SEC_UA = Deno.env.get("SEC_USER_AGENT") ?? "Tradepit stock game admin@tradepit.invalid";
 type Fact = { start?: string; end: string; val: number; filed: string; form?: string };
 async function secConcept(cik: number, tax: string, tag: string, unit: string): Promise<Fact[]> {
@@ -157,28 +158,39 @@ async function secConcept(cik: number, tax: string, tag: string, unit: string): 
 }
 const DAY = 864e5;
 const days = (f: Fact) => f.start ? (Date.parse(f.end) - Date.parse(f.start)) / DAY : 0;
-// Trailing twelve months: the latest fiscal year, plus this year's year-to-date, minus last year's same period.
-function ttm(facts: Fact[]) {
+const near = (a: string, b: number, tol: number) => Math.abs(Date.parse(a) - b) < tol * DAY;
+function dedupe(facts: Fact[]) {
   const best = new Map<string, Fact>();
   for (const f of facts) if (f.start) { const k = f.start + "|" + f.end; const o = best.get(k); if (!o || f.filed > o.filed) best.set(k, f); }
-  const list = [...best.values()];
-  if (!list.length) return null;
-  const lastEnd = list.reduce((m, f) => f.end > m ? f.end : m, "");
-  const annual = list.filter((f) => days(f) > 350 && days(f) < 380).sort((a, b) => a.end.localeCompare(b.end));
-  const fy = annual[annual.length - 1];
-  const res = (eps: number, f: Fact, filed: string) => ({ eps: Math.round(eps * 10000) / 10000, asOf: f.end, filed });
-  if (fy && fy.end === lastEnd) return res(fy.val, fy, fy.filed);
-  if (fy) {
-    const ytd = list.filter((f) => f.end === lastEnd && f.start && Math.abs(Date.parse(f.start) - Date.parse(fy.end) - DAY) < 10 * DAY).sort((a, b) => days(b) - days(a))[0];
-    if (ytd) {
-      const prior = list.find((f) => Math.abs(Date.parse(f.end) - (Date.parse(ytd.end) - 364 * DAY)) < 15 * DAY && Math.abs(days(f) - days(ytd)) < 15);
-      if (prior) return res(fy.val + ytd.val - prior.val, ytd, ytd.filed);
-    }
+  return [...best.values()];
+}
+// Twelve months ending at `end`: a fiscal year ending then, or last fiscal year + this year-to-date - last year's same
+// period, or the last four quarters.
+function ttmAt(list: Fact[], end: string) {
+  const e = Date.parse(end);
+  const fyExact = list.find((f) => days(f) > 350 && days(f) < 380 && near(f.end, e, 10));
+  if (fyExact) return { val: fyExact.val, end: fyExact.end, filed: fyExact.filed };
+  const ytd = list.filter((f) => near(f.end, e, 10) && days(f) > 80 && days(f) < 290).sort((a, b) => days(b) - days(a))[0];
+  if (ytd) {
+    const fy = list.find((f) => days(f) > 350 && days(f) < 380 && near(f.end, Date.parse(ytd.start!) - DAY, 10));
+    const prior = list.find((f) => near(f.end, Date.parse(ytd.end) - 364 * DAY, 15) && Math.abs(days(f) - days(ytd)) < 15);
+    if (fy && prior) return { val: fy.val + ytd.val - prior.val, end: ytd.end, filed: ytd.filed };
   }
-  // No annual figure to build on: add up the last four quarters.
-  const q = list.filter((f) => days(f) > 80 && days(f) < 100).sort((a, b) => a.end.localeCompare(b.end)).slice(-4);
-  if (q.length === 4 && Date.parse(q[3].end) - Date.parse(q[0].end) < 300 * DAY) return res(q.reduce((a, f) => a + f.val, 0), q[3], q[3].filed);
-  return fy ? res(fy.val, fy, fy.filed) : null;
+  const q: Fact[] = [];
+  for (let i = 0; i < 4; i++) {
+    const f = list.find((x) => days(x) > 80 && days(x) < 100 && near(x.end, e - i * 91 * DAY, 20));
+    if (!f) break; q.push(f);
+  }
+  if (q.length === 4) return { val: q.reduce((a, f) => a + f.val, 0), end: q[0].end, filed: q[0].filed };
+  return null;
+}
+function ttmPair(facts: Fact[]) {
+  const list = dedupe(facts);
+  if (!list.length) return { now: null, prev: null };
+  const lastEnd = list.reduce((m, f) => f.end > m ? f.end : m, "");
+  const now = ttmAt(list, lastEnd);
+  const prev = now ? ttmAt(list, new Date(Date.parse(now.end) - 364 * DAY).toISOString().slice(0, 10)) : null;
+  return { now, prev };
 }
 function latestShares(facts: Fact[]) {
   if (!facts.length) return null;
@@ -187,6 +199,11 @@ function latestShares(facts: Fact[]) {
   const end = recent.reduce((m, f) => f.end > m ? f.end : m, "");
   const sum = recent.filter((f) => f.end === end).reduce((a, f) => a + f.val, 0);
   return sum > 0 ? { shares: sum, asOf: end, filed } : null;
+}
+function latestInstant(facts: Fact[]) {
+  const inst = facts.filter((f) => !f.start).sort((a, b) => a.end.localeCompare(b.end) || a.filed.localeCompare(b.filed));
+  const f = inst[inst.length - 1];
+  return f ? { val: f.val, end: f.end } : null;
 }
 // Splits since a filing, so pre-split share counts and EPS are restated.
 async function splitFactor(symbol: string, since: string) {
@@ -201,38 +218,124 @@ async function splitFactor(symbol: string, since: string) {
     return f;
   } catch { return 1; }
 }
+const REVENUE_TAGS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax", "RevenuesNetOfInterestExpense"];
 async function fundamentals(symbol: string) {
   const { data: cached } = await admin.from("mc_fundamentals").select("*").eq("symbol", symbol).maybeSingle();
   if (cached && Date.now() - Date.parse(cached.updated_at) < 7 * DAY) return cached;
   const { data: map } = await admin.from("mc_sec_ciks").select("cik").eq("ticker", symbol).maybeSingle();
-  const row: Record<string, unknown> = { symbol, cik: map?.cik ?? null, shares_out: null, shares_as_of: null, eps_ttm: null, eps_as_of: null, updated_at: new Date().toISOString() };
+  const row: Record<string, unknown> = { symbol, cik: map?.cik ?? null, shares_out: null, shares_as_of: null, eps_ttm: null, eps_as_of: null, extra: null, updated_at: new Date().toISOString() };
   if (map?.cik) {
     try {
-      const [sh, wsh, epsD, epsB] = await Promise.all([
-        secConcept(map.cik, "dei", "EntityCommonStockSharesOutstanding", "shares"),
-        secConcept(map.cik, "us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding", "shares"),
-        secConcept(map.cik, "us-gaap", "EarningsPerShareDiluted", "USD/shares"),
-        secConcept(map.cik, "us-gaap", "EarningsPerShareBasic", "USD/shares"),
+      const cik = map.cik;
+      const [sh, wsh, epsD, epsB, ni, eq, eq2, ...revs] = await Promise.all([
+        secConcept(cik, "dei", "EntityCommonStockSharesOutstanding", "shares"),
+        secConcept(cik, "us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding", "shares"),
+        secConcept(cik, "us-gaap", "EarningsPerShareDiluted", "USD/shares"),
+        secConcept(cik, "us-gaap", "EarningsPerShareBasic", "USD/shares"),
+        secConcept(cik, "us-gaap", "NetIncomeLoss", "USD"),
+        secConcept(cik, "us-gaap", "StockholdersEquity", "USD"),
+        secConcept(cik, "us-gaap", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", "USD"),
+        ...REVENUE_TAGS.map((t) => secConcept(cik, "us-gaap", t, "USD").catch(() => [] as Fact[])),
       ]);
-      // Cover-page shares, or the latest quarter's weighted diluted shares if the cover page splits them by class.
+      const fresh = (d?: string | null) => !!d && Date.now() - Date.parse(d) < 500 * DAY;
       const shares = latestShares(sh) ?? latestShares(wsh.filter((f) => days(f) > 80 && days(f) < 100));
-      const eps = ttm(epsD.length ? epsD : epsB);
-      const fresh = (d?: string) => !!d && Date.now() - Date.parse(d) < 500 * DAY;
       if (shares && fresh(shares.asOf)) {
         const f = await splitFactor(symbol, shares.filed);
         row.shares_out = Math.round(shares.shares * f); row.shares_as_of = shares.asOf;
       }
-      if (eps && fresh(eps.asOf)) {
-        const f = await splitFactor(symbol, eps.filed);
-        row.eps_ttm = Math.round(eps.eps / f * 10000) / 10000; row.eps_as_of = eps.asOf;
+      const eps = ttmPair(epsD.length ? epsD : epsB);
+      if (eps.now && fresh(eps.now.end)) {
+        const f = await splitFactor(symbol, eps.now.filed);
+        row.eps_ttm = Math.round(eps.now.val / f * 10000) / 10000; row.eps_as_of = eps.now.end;
       }
+      // Revenue: the tag this company uses most recently.
+      const rev = revs.map((r) => ttmPair(r)).filter((p) => p.now).sort((a, b) => b.now!.end.localeCompare(a.now!.end))[0];
+      const inc = ttmPair(ni);
+      const equity = latestInstant(eq) ?? latestInstant(eq2);
+      row.extra = {
+        eps_prev_ttm: eps.prev && fresh(eps.now?.end) ? eps.prev.val : null,
+        revenue_ttm: rev?.now && fresh(rev.now.end) ? rev.now.val : null, revenue_prev_ttm: rev?.prev?.val ?? null, revenue_as_of: rev?.now?.end ?? null,
+        net_income_ttm: inc.now && fresh(inc.now.end) ? inc.now.val : null, net_income_prev_ttm: inc.prev?.val ?? null,
+        equity: equity && fresh(equity.end) ? equity.val : null, equity_as_of: equity?.end ?? null,
+      };
     } catch { if (cached) return cached; }
   }
   await admin.from("mc_fundamentals").upsert(row);
   return row;
 }
 
-// Key statistics from a year of official (consolidated, split-adjusted) daily bars.
+// ---------- Analyst data (Nasdaq's public pages) and dividends, cached 12 hours ----------
+const NASDAQ_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+  "Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/",
+};
+const nq = async (path: string) => {
+  try {
+    const r = await fetch("https://api.nasdaq.com/api/" + path, { headers: NASDAQ_HEADERS, signal: AbortSignal.timeout(8000) });
+    return r.ok ? (await r.json())?.data ?? null : null;
+  } catch { return null; }
+};
+const n = (v: unknown) => { const x = Number(String(v ?? "").replace(/[$,%]/g, "")); return v == null || v === "" || !Number.isFinite(x) ? null : x; };
+const mdyIso = (v: unknown) => { const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(v ?? "")); return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : null; };
+async function analyst(symbol: string) {
+  const { data: cached } = await admin.from("mc_analyst").select("*").eq("symbol", symbol).maybeSingle();
+  if (cached && Date.now() - Date.parse(cached.updated_at) < 12 * 3600e3) return cached.data;
+  const s = symbol.replace(".", "-").toLowerCase();
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const yearAgo = new Date(Date.now() - 365 * DAY).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const [sur, fc, peg, divs] = await Promise.all([
+    nq(`company/${s}/earnings-surprise`), nq(`analyst/${s}/earnings-forecast`), nq(`analyst/${s}/peg-ratio`),
+    alpaca(DATA, `/v1/corporate-actions?symbols=${encodeURIComponent(symbol)}&types=cash_dividend&start=${yearAgo}&end=${today}&limit=50`).catch(() => null),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const rows = (x: any) => Array.isArray(x?.rows) ? x.rows : [];
+  // deno-lint-ignore no-explicit-any
+  const divList = ((divs?.corporate_actions?.cash_dividends ?? []) as any[]).filter((d) => d.ex_date >= yearAgo && d.ex_date <= today && !d.foreign);
+  const data = {
+    // deno-lint-ignore no-explicit-any
+    history: rows(sur?.earningsSurpriseTable).slice(0, 8).map((r: any) => ({ quarter: String(r.fiscalQtrEnd ?? ""), date: mdyIso(r.dateReported), eps: n(r.eps), estimate: n(r.consensusForecast), surprise_pct: n(r.percentageSurprise) })),
+    // deno-lint-ignore no-explicit-any
+    quarterly: rows(fc?.quarterlyForecast).slice(0, 4).map((r: any) => ({ period: String(r.fiscalEnd ?? ""), eps: n(r.consensusEPSForecast), high: n(r.highEPSForecast), low: n(r.lowEPSForecast), analysts: n(r.noOfEstimates), up: n(r.up), down: n(r.down) })),
+    // deno-lint-ignore no-explicit-any
+    yearly: rows(fc?.yearlyForecast).slice(0, 3).map((r: any) => ({ period: String(r.fiscalEnd ?? ""), eps: n(r.consensusEPSForecast), high: n(r.highEPSForecast), low: n(r.lowEPSForecast), analysts: n(r.noOfEstimates), up: n(r.up), down: n(r.down) })),
+    peg_forward: n(peg?.pegr?.pegValue),
+    // deno-lint-ignore no-explicit-any
+    growth: (Array.isArray(peg?.gr?.peGrowthChart) ? peg.gr.peGrowthChart : []).filter((g: any) => g?.z === "Growth").map((g: any) => ({ year: String(g.x), pct: n(g.y) })).slice(0, 3),
+    // deno-lint-ignore no-explicit-any
+    dividends: divList.map((d: any) => ({ ex_date: d.ex_date, rate: num(d.rate), special: !!d.special })).sort((a: any, b: any) => b.ex_date.localeCompare(a.ex_date)),
+  };
+  await admin.from("mc_analyst").upsert({ symbol, data, updated_at: new Date().toISOString() });
+  return data;
+}
+
+// Beta: how much the stock moved with the S&P 500 (SPY) over the last year of daily closes.
+let spyDaily: { at: number; bars: Bar[] } | null = null;
+async function betaOf(daily: Bar[]) {
+  if (!spyDaily || Date.now() - spyDaily.at > 6 * 3600e3) spyDaily = { at: Date.now(), bars: await bars("SPY", "1Y") };
+  const day = (t: string) => t.slice(0, 10);
+  const spy = new Map(spyDaily.bars.map((b) => [day(b.t), b.c]));
+  const xs: number[] = [], ys: number[] = [];
+  for (let i = 1; i < daily.length; i++) {
+    const a = spy.get(day(daily[i - 1].t)), b = spy.get(day(daily[i].t));
+    if (!a || !b) continue;
+    xs.push(b / a - 1); ys.push(daily[i].c / daily[i - 1].c - 1);
+  }
+  if (xs.length < 120) return null;
+  const mx = xs.reduce((s, v) => s + v, 0) / xs.length, my = ys.reduce((s, v) => s + v, 0) / ys.length;
+  let cov = 0, vx = 0;
+  for (let i = 0; i < xs.length; i++) { cov += (xs[i] - mx) * (ys[i] - my); vx += (xs[i] - mx) ** 2; }
+  return vx ? Math.round(cov / vx * 100) / 100 : null;
+}
+// How the stock moved around a report: the close before the report day to the close of the next trading day.
+function reportMove(daily: Bar[], date: string | null) {
+  if (!date) return null;
+  const day = (t: string) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const i = daily.findIndex((b) => day(b.t) >= date);
+  if (i < 1 || i + 1 >= daily.length) return null;
+  return Math.round((daily[i + 1].c / daily[i - 1].c - 1) * 10000) / 10000;
+}
+
+// Key statistics from a year of official (consolidated, split-adjusted) daily bars, plus fundamentals and analyst data.
 const profileCache = new Map<string, { at: number; body: unknown }>();
 async function profile(symbol: string) {
   const hit = profileCache.get(symbol);
@@ -241,26 +344,47 @@ async function profile(symbol: string) {
   const { data: meta } = await admin.from("mc_symbols").select("name,exchange,tradable").eq("symbol", symbol).maybeSingle();
   const closes = daily.map((b) => b.c);
   const last = closes[closes.length - 1] ?? null;
-  const back = (n: number) => (closes.length > n ? closes[closes.length - 1 - n] : null);
+  const back = (k: number) => (closes.length > k ? closes[closes.length - 1 - k] : null);
   const ret = (from: number | null) => (from && last ? last / from - 1 : null);
   const year = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4);
   const ytdBase = [...daily].reverse().find((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4) < year)?.c ?? null;
   const recent = daily.slice(-30);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const [fund, nextE, lastE] = await Promise.all([
+  const [fund, nextE, lastE, an, beta] = await Promise.all([
     fundamentals(symbol).catch(() => null),
     admin.from("mc_earnings").select("*").eq("symbol", symbol).gte("report_date", today).order("report_date").limit(1).then((r) => r.data?.[0] ?? null),
     admin.from("mc_earnings").select("*").eq("symbol", symbol).not("eps_actual", "is", null).lte("report_date", today).order("report_date", { ascending: false }).limit(1).then((r) => r.data?.[0] ?? null),
+    analyst(symbol).catch(() => null),
+    betaOf(daily).catch(() => null),
   ]);
   const shares = num(Number(fund?.shares_out)) || null, eps = fund?.eps_ttm == null ? null : Number(fund.eps_ttm);
   const marketCapFallback = Number(nextE?.market_cap ?? lastE?.market_cap) || null;
   const pick = (e: Record<string, unknown> | null) => e && ({ date: e.report_date, time: e.time, fiscal_quarter: e.fiscal_quarter, eps_forecast: e.eps_forecast == null ? null : Number(e.eps_forecast),
     eps_actual: e.eps_actual == null ? null : Number(e.eps_actual), surprise_pct: e.surprise_pct == null ? null : Number(e.surprise_pct), last_year_eps: e.last_year_eps == null ? null : Number(e.last_year_eps) });
+  // Latest reported quarter: Nasdaq's history, or this week's calendar if newer.
+  const hist = an?.history ?? [];
+  let latest = hist[0] ? { ...hist[0] } : null;
+  if (lastE && (!latest || String(lastE.report_date) > String(latest.date))) {
+    latest = { quarter: String(lastE.fiscal_quarter ?? ""), date: String(lastE.report_date), eps: Number(lastE.eps_actual), estimate: lastE.eps_forecast == null ? null : Number(lastE.eps_forecast), surprise_pct: lastE.surprise_pct == null ? null : Number(lastE.surprise_pct) };
+  }
+  if (latest) (latest as Record<string, unknown>).move = reportMove(daily, latest.date);
+  const x = (fund?.extra ?? {}) as Record<string, number | null>;
+  const divTtm = (an?.dividends ?? []).reduce((s: number, d: { rate: number | null }) => s + (d.rate ?? 0), 0);
   const body = {
     shares_out: shares, eps_ttm: eps, eps_as_of: fund?.eps_as_of ?? null,
     market_cap: shares && last ? Math.round(shares * last) : marketCapFallback,
     pe: eps && eps > 0 && last ? Math.round(last / eps * 100) / 100 : null,
+    eps_prev_ttm: x.eps_prev_ttm ?? null,
+    revenue_ttm: x.revenue_ttm ?? null, revenue_prev_ttm: x.revenue_prev_ttm ?? null, revenue_as_of: x.revenue_as_of ?? null,
+    net_income_ttm: x.net_income_ttm ?? null, net_income_prev_ttm: x.net_income_prev_ttm ?? null,
+    equity: x.equity ?? null, equity_as_of: x.equity_as_of ?? null,
+    sec_filer: !!fund?.cik,
     next_earnings: pick(nextE), last_earnings: pick(lastE),
+    latest_report: latest, history: hist,
+    forecast_quarterly: an?.quarterly ?? [], forecast_yearly: an?.yearly ?? [],
+    peg_forward: an?.peg_forward ?? null, growth_forecast: an?.growth ?? [],
+    dividends: an?.dividends ?? [], dividend_ttm: divTtm || null,
+    beta,
     symbol, name: meta?.name ?? "", exchange: meta?.exchange ?? "", tradable: meta?.tradable ?? null,
     high52: daily.length ? Math.max(...daily.map((b) => b.h)) : null,
     low52: daily.length ? Math.min(...daily.map((b) => b.l)) : null,

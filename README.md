@@ -26,6 +26,8 @@ A live stock market challenge: every US stock and ETF, real-time prices, contest
 - **Market cap, P/E and EPS** from SEC filings (shares outstanding and trailing-12-month diluted EPS, restated for later splits), combined with the live price.
 - **Spin-offs, stock dividends and stock-plus-cash mergers** are applied too.
 - **Email alerts** (opt-in per player, account menu): one email per run with that player's new notifications. Needs an email service key; see below.
+- **Company overview under the chart:** the latest earnings report (EPS vs estimate, beat or miss, how the stock moved) and the last four quarters; valuation (market cap, P/E, forward P/E, PEG, price/sales, price/book, dividend yield, beta); growth and profits (revenue, net income, margin, EPS and their year-over-year growth); analyst EPS estimates with ranges and revisions. Analyst data comes from Nasdaq's public pages (Zacks consensus); company figures from SEC filings.
+- **Settings** (gear icon): account, notifications, and **Market terminology**, a searchable plain-English glossary of 113 terms. Every metric on the overview has a "?" that explains it and links to the glossary.
 - **Watchlists, price alerts and notifications**, chart indicators (SMA, EMA, Bollinger Bands, VWAP, RSI) and drawn lines, and key stats (52-week range, average volume, returns).
 
 ## Charts
