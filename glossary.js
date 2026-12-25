@@ -127,4 +127,39 @@ window.TP_GLOSSARY = [
   { id: 'benchmark', cat: 'Your account', term: 'Benchmark', def: 'Something to compare your results against. Tradepit compares your performance with SPY (the S&P 500): beating it means you did better than simply buying the whole market.' },
   { id: 'position-limit', cat: 'Your account', term: 'Position limit', def: 'A contest rule capping how much of your account can go into one stock, to encourage diversification.' },
   { id: 'risk', cat: 'Your account', term: 'Risk', def: 'The chance of losing money or of results being different from what you expected. Higher potential returns usually come with higher risk.' },
+
+  // Order types
+  { id: 'stop-limit', cat: 'Trading', term: 'Stop-limit order', def: 'A stop order that becomes a limit order instead of a market order when the stop price is reached. You control the worst price you accept, but in a fast move it might not fill.', ex: 'Stop $95, limit $94: once the price falls to $95, it sells only at $94 or better.' },
+  { id: 'trailing-stop', cat: 'Trading', term: 'Trailing stop', def: 'A stop that follows the price by a set percent. For a stock you own, the stop rises as the price makes new highs and never moves down; it sells if the price falls that percent from its high.', ex: 'A 10% trailing stop on a stock that climbs to $200 sells if it drops to $180.' },
+  { id: 'bracket-order', cat: 'Trading', term: 'Bracket order', def: 'A buy (or short) with two exits attached: a take-profit above and a stop-loss below. When one exit fills, the other is canceled automatically (“one cancels the other”).' },
+  { id: 'take-profit', cat: 'Trading', term: 'Take-profit', def: 'A limit order that sells a position once it reaches a target price, locking in the gain.' },
+  // Options and crypto
+  { id: 'option', cat: 'Options & crypto', term: 'Option', def: 'A contract giving the right, but not the obligation, to buy (call) or sell (put) 100 shares of a stock at a set price before a set date. Prices are quoted per share, so multiply by 100 for one contract.', ex: 'A $3.00 call costs $300 for one contract.' },
+  { id: 'call-option', cat: 'Options & crypto', term: 'Call option', def: 'The right to buy 100 shares at the strike price. Calls gain value when the stock rises above the strike.' },
+  { id: 'put-option', cat: 'Options & crypto', term: 'Put option', def: 'The right to sell 100 shares at the strike price. Puts gain value when the stock falls below the strike.' },
+  { id: 'strike-price', cat: 'Options & crypto', term: 'Strike price', def: 'The price at which an option lets you buy (call) or sell (put) the stock.' },
+  { id: 'expiration', cat: 'Options & crypto', term: 'Expiration date', def: 'The last day an option exists. After it, the option is either settled at its in-the-money value or expires worthless. Tradepit settles open contracts automatically.' },
+  { id: 'premium', cat: 'Options & crypto', term: 'Premium', def: 'The price of an option. For a buyer, the premium is the most you can lose.' },
+  { id: 'in-the-money', cat: 'Options & crypto', term: 'In the money', def: 'A call is in the money when the stock is above the strike; a put when the stock is below it. Out of the money is the opposite; at the money means the stock is right at the strike.' },
+  { id: 'time-decay', cat: 'Options & crypto', term: 'Time decay', def: 'Options lose value as expiration approaches, all else being equal, because there’s less time for the stock to move.' },
+  { id: 'implied-volatility', cat: 'Options & crypto', term: 'Implied volatility (IV)', def: 'How much the options market expects a stock to move, worked out from option prices. Higher IV makes options more expensive.' },
+  { id: 'crypto', cat: 'Options & crypto', term: 'Cryptocurrency', def: 'A digital asset such as Bitcoin or Ether that trades on crypto exchanges around the clock. You can buy fractions of a coin. Prices are usually far more volatile than stocks.' },
+  // Indicators and drawing tools
+  { id: 'macd', cat: 'Prices & charts', term: 'MACD', def: 'Moving Average Convergence Divergence: the gap between a 12-period and a 26-period EMA, plus a 9-period “signal” line. The MACD crossing above its signal line is often read as momentum turning up.' },
+  { id: 'stochastic', cat: 'Prices & charts', term: 'Stochastic oscillator', def: 'Shows where the latest close sits within the recent high-low range, from 0 to 100. Readings above 80 suggest strength (or overbought), below 20 weakness (or oversold).' },
+  { id: 'atr', cat: 'Prices & charts', term: 'Average True Range (ATR)', def: 'The average size of a bar’s move, including gaps, over recent periods. It measures volatility in dollars and helps set stop-loss distances.' },
+  { id: 'obv', cat: 'Prices & charts', term: 'On-Balance Volume (OBV)', def: 'A running total that adds volume on up days and subtracts it on down days. A rising OBV suggests buying pressure.' },
+  { id: 'parabolic-sar', cat: 'Prices & charts', term: 'Parabolic SAR', def: 'Dots that trail the price and speed up as a trend continues. Dots below the price suggest an uptrend; when the price crosses them, they flip to the other side.' },
+  { id: 'pivot-points', cat: 'Prices & charts', term: 'Pivot points', def: 'Support and resistance levels calculated from the previous period’s high, low and close. P is the pivot; R1 and R2 are resistance above, S1 and S2 support below.' },
+  { id: 'fibonacci', cat: 'Prices & charts', term: 'Fibonacci retracement', def: 'Horizontal levels at 23.6%, 38.2%, 50%, 61.8% and 78.6% of a move. Traders watch them as places a pullback might stop.' },
+  { id: 'trendline', cat: 'Prices & charts', term: 'Trend line', def: 'A line drawn through a series of highs or lows to show the direction of a trend. A break through it can signal the trend is changing.' },
+  // Research
+  { id: 'screener', cat: 'Basics', term: 'Stock screener', def: 'A tool that filters thousands of stocks down to the few that match what you want, such as size, sector, P/E or today’s move.' },
+  { id: 'heatmap', cat: 'Basics', term: 'Market heatmap', def: 'A picture of the market where each company is a tile sized by its market cap and colored by how much it moved: green up, red down.' },
+  { id: 'insider-trading', cat: 'Company events', term: 'Insider trades', def: 'Buying and selling by a company’s own executives, directors and big shareholders. It’s legal when reported: they must file a Form 4 with the SEC within two business days. Open-market buys are often read as confidence.' },
+  // Performance
+  { id: 'win-rate', cat: 'Your account', term: 'Win rate', def: 'The share of your closed trades that made money. A high win rate isn’t everything: a few big losses can outweigh many small wins.' },
+  { id: 'profit-factor', cat: 'Your account', term: 'Profit factor', def: 'Total money made on winning trades divided by total money lost on losing trades. Above 1 means your wins outweigh your losses.' },
+  { id: 'max-drawdown', cat: 'Your account', term: 'Max drawdown', def: 'The biggest drop in your account from a high point to a later low point. It shows the worst stretch you’ve had to sit through.', ex: 'Your account grows to $11,000, falls to $9,900, then recovers: a 10% drawdown.' },
+  { id: 'sharpe-ratio', cat: 'Your account', term: 'Sharpe ratio (risk-adjusted return)', def: 'Your average return divided by how much your account swings, scaled to a year. It rewards steady gains over wild ones. Above 1 is good; above 2 is excellent.' },
 ];

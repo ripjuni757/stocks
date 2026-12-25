@@ -6,6 +6,10 @@
 <title>Tradepit</title>
 <meta name="description" content="Trade any US stock with practice money and compete with your class, club or friends.">
 <meta name="theme-color" content="#0B111C">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script>try{var t=localStorage.getItem('tp.theme')||'dark';if(t==='system')t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme='dark';}</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23132238'/%3E%3Crect x='7' y='7' width='18' height='3.5' rx='1.75' fill='%23D4A73F'/%3E%3Crect x='13' y='12.5' width='6' height='10' rx='1.5' fill='%23D4A73F'/%3E%3Crect x='15.25' y='22.5' width='1.5' height='3.5' rx='.75' fill='%23D4A73F'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -55,7 +59,9 @@
       <button type="button" data-view="trade">Trade</button>
       <button type="button" data-view="portfolio">Portfolio</button>
       <button type="button" data-view="leaderboard">Leaderboard</button>
+      <button type="button" data-view="research">Research</button>
       <button type="button" data-view="contests">Contests</button>
+      <button type="button" data-view="learn">Learn</button>
     </nav>
     <div class="top-r">
       <select id="contest-select" class="contest-sel" aria-label="Contest"></select>
@@ -63,6 +69,8 @@
         <button type="button" class="icon-btn" id="bell" aria-label="Notifications" aria-haspopup="true"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="badge" id="bell-n" hidden></span></button>
         <div class="notif" id="notif" hidden></div>
       </div>
+      <button type="button" class="icon-btn" id="theme-btn" aria-label="Switch theme"><svg class="i-sun" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2M12 19.5v2M21.5 12h-2M4.5 12h-2M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4M18.7 18.7l-1.4-1.4M6.7 6.7 5.3 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><svg class="i-moon" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="icon-btn hide-sm" id="keys-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
       <button type="button" class="icon-btn" id="gear" aria-label="Settings" title="Settings and market terminology"><svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
       <div class="me" id="account"></div>
     </div>
@@ -112,18 +120,14 @@
       <div class="toolbar">
         <div class="tabs" id="ranges"><button data-r="1D">1D</button><button data-r="5D">5D</button><button data-r="1M">1M</button><button data-r="3M">3M</button><button data-r="1Y">1Y</button><button data-r="5Y">5Y</button></div>
         <div class="tabs" id="ctype"><button data-t="candles" title="Candles">Candles</button><button data-t="line" title="Line">Line</button></div>
-        <div class="tools">
-          <div class="dd"><button type="button" class="tb-btn" id="ind-btn" aria-haspopup="true" aria-expanded="false">Indicators</button><div class="dd-menu" id="ind-menu" hidden></div></div>
-          <button type="button" class="tb-btn" id="draw-btn" aria-pressed="false" title="Click the chart to draw a horizontal line">Draw line</button>
-          <button type="button" class="tb-btn" id="clear-btn" title="Remove drawn lines" hidden>Clear lines</button>
-        </div>
+        <div class="tools" id="tools"></div>
         <div class="ohlc t3" id="ohlc"></div>
       </div>
-      <div class="chart-box"><div id="chart"></div><div class="chart-note" id="chart-note" hidden></div><div class="draw-hint" id="draw-hint" hidden>Click the chart to place a line · Esc to cancel</div></div>
-      <div class="rsi-box" id="rsi-box" hidden><span class="rsi-l t3">RSI 14</span><div id="rsi"></div></div>
+      <div class="chart-box" id="chart-box"><div id="chart"></div><div class="legend-box" id="legend"></div><svg class="draw-layer" id="draw-layer"></svg><div class="chart-note" id="chart-note" hidden></div><div class="draw-hint" id="draw-hint" hidden></div></div>
+      <div class="panes" id="panes"></div>
       <section class="ovw" id="ovw" aria-label="Company overview"></section>
       <div class="dock">
-        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="orders">Orders</button><button data-d="stats">Key stats</button><button data-d="news">News</button></div>
+        <div class="dock-tabs tabs" id="dock-tabs"><button data-d="positions">Positions</button><button data-d="activity">Activity</button><button data-d="orders">Orders</button><button data-d="stats">Key stats</button><button data-d="news">News</button><button data-d="company">Company</button><button data-d="insiders">Insiders</button><button data-d="options">Options</button></div>
         <div class="dock-body" id="dock"></div>
       </div>
     </div>
@@ -142,14 +146,26 @@
             <button type="button" data-t="market" aria-pressed="true">Market</button>
             <button type="button" data-t="limit">Limit</button>
             <button type="button" data-t="stop">Stop</button>
+            <button type="button" data-t="stop_limit" title="Stop-limit: a stop that turns into a limit order">Stop-lmt</button>
+            <button type="button" data-t="trailing" title="Trailing stop: follows the price by a percent">Trail</button>
           </div>
-          <label class="field"><span>Shares</span>
+          <label class="field"><span id="qty-label">Shares</span>
             <div class="qty"><input id="qty" type="number" min="1" step="1" inputmode="numeric" value="10"><button class="btn btn-ghost" type="button" id="qty-max">Max</button></div>
           </label>
           <div class="row-2" id="o-px-row" hidden>
-            <label class="field"><span id="o-px-label">Limit price</span><input id="o-price" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+            <label class="field" id="o-price-f"><span id="o-px-label">Limit price</span><input id="o-price" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+            <label class="field" id="o-limit-f" hidden><span>Limit price</span><input id="o-limit" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+            <label class="field" id="o-trail-f" hidden><span>Trail (%)</span><input id="o-trail" type="number" min="0.1" max="50" step="0.1" inputmode="decimal"></label>
             <label class="field"><span>Good for</span><select id="o-tif"><option value="day">Today only</option><option value="gtc">Until canceled</option></select></label>
           </div>
+          <details class="o-exits" id="o-exits">
+            <summary>Add take-profit and stop-loss</summary>
+            <div class="row-2">
+              <label class="field"><span>Take profit at</span><input id="o-tp" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Sell higher"></label>
+              <label class="field"><span>Stop loss at</span><input id="o-sl" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Sell lower"></label>
+            </div>
+          </details>
+          <label class="field o-note"><span>Journal note <span class="t3">(optional)</span></span><input id="o-note" maxlength="500" placeholder="Why are you making this trade?"></label>
           <dl class="lines" id="lines"></dl>
           <p class="pos-line" id="pos-line"></p>
           <p class="ticket-msg" id="ticket-msg"></p>
@@ -164,7 +180,7 @@
   </section>
 
   <section class="view page" id="v-portfolio" hidden><div id="pf-content"></div></section>
-  <section class="view page" id="v-leaderboard" hidden><div id="lb-content"></div></section>
+  <section class="view page" id="v-leaderboard" hidden><div id="lb-content"></div><div id="lb-more"></div></section>
 
   <section class="view page" id="v-contests" hidden>
     <div class="page-h"><div><h1>Contests</h1><p class="t2">Join a contest for a fresh practice balance. Highest account value when it ends wins. You can leave at any time.</p></div></div>
@@ -205,6 +221,10 @@
               <label class="field"><span>Only these stocks <span class="t3">(optional, comma-separated)</span></span><textarea id="h-symbols" rows="2" placeholder="SPY, QQQ, VTI, XLK"></textarea></label>
             </details>
             <label class="check"><input id="h-shorts" type="checkbox" checked> Allow short selling</label>
+            <label class="check"><input id="h-options" type="checkbox" checked> Allow options</label>
+            <label class="check"><input id="h-crypto" type="checkbox" checked> Allow crypto</label>
+            <label class="check"><input id="h-teams" type="checkbox"> Team competition (players form teams)</label>
+            <label class="check"><input id="h-chat" type="checkbox" checked> Contest chat</label>
             <p class="form-msg" id="h-msg"></p>
             <div><button class="btn btn-gold" type="submit" id="h-submit">Create contest</button></div>
           </form>
@@ -214,12 +234,17 @@
     </div>
   </section>
 
+  <section class="view page" id="v-research" hidden></section>
+  <section class="view page" id="v-learn" hidden></section>
+
   <section class="view page" id="v-settings" hidden>
-    <div class="page-h"><div><h1>Settings</h1><p class="t2">Your account, notifications, and a plain-English guide to market terms.</p></div></div>
+    <div class="page-h"><div><h1>Settings</h1><p class="t2">Your account, look, notifications, shortcuts, and a plain-English guide to market terms.</p></div></div>
     <div class="set-wrap">
       <nav class="set-tabs" id="set-tabs" aria-label="Settings sections">
         <button type="button" data-tab="account">Account</button>
+        <button type="button" data-tab="appearance">Appearance</button>
         <button type="button" data-tab="notifications">Notifications</button>
+        <button type="button" data-tab="shortcuts">Keyboard shortcuts</button>
         <button type="button" data-tab="terms">Market terminology</button>
       </nav>
       <div class="set-body">
@@ -237,10 +262,12 @@
             <div class="pad set-rows" id="set-signin"></div>
           </section>
         </div>
+        <div class="set-pane" id="set-appearance" hidden></div>
+        <div class="set-pane" id="set-shortcuts" hidden></div>
         <div class="set-pane" id="set-notifications" hidden>
           <section class="card">
-            <div class="sec-h"><h2>Email alerts</h2></div>
-            <div class="pad set-rows" id="set-email"></div>
+            <div class="sec-h"><h2>Alerts</h2></div>
+            <div class="pad set-rows"><div id="set-push"></div><div id="set-email"></div></div>
           </section>
           <section class="card">
             <div class="sec-h"><h2>Price alerts</h2><button type="button" class="btn btn-ghost btn-sm" id="set-new-alert">New alert</button></div>
@@ -306,6 +333,24 @@
   <div class="dlg-h"><h2 id="player-title">Player</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
   <div id="player-body"></div>
 </dialog>
+<dialog id="tour-dlg" class="tour" aria-labelledby="tour-title"><div class="pad" id="tour-body"></div></dialog>
+<dialog id="keys-dlg" class="wide" aria-labelledby="keys-title">
+  <div class="dlg-h"><h2 id="keys-title">Keyboard shortcuts</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <div class="pad" id="keys-body"></div>
+</dialog>
+<dialog id="ind-dlg" class="wide" aria-labelledby="ind-title">
+  <div class="dlg-h"><h2 id="ind-title">Indicators</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <div id="ind-body"></div>
+</dialog>
+<dialog id="compare-dlg" aria-labelledby="cmp-title">
+  <div class="dlg-h"><h2 id="cmp-title">Compare</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <div class="pad" id="cmp-body"></div>
+</dialog>
+<dialog id="text-dlg" aria-labelledby="text-title">
+  <div class="dlg-h"><h2 id="text-title">Text note</h2><button class="x" type="button" data-close aria-label="Close">×</button></div>
+  <form class="form pad" id="text-form" novalidate><label class="field"><span>Note on the chart</span><input id="text-in" maxlength="80" placeholder="Breakout above resistance"></label><div class="actions"><button class="btn btn-gold" type="submit">Add note</button></div></form>
+</dialog>
+<dialog id="lesson-dlg" class="wide" aria-labelledby="lesson-title"><div id="lesson-body"></div></dialog>
 <div class="term-pop" id="term-pop" hidden role="dialog" aria-live="polite"></div>
 <div class="toast" id="toast" hidden role="status"></div>
 
@@ -314,5 +359,11 @@
 <script src="glossary.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
+<script src="prefs.js"></script>
+<script src="chart.js"></script>
+<script src="research.js"></script>
+<script src="analytics.js"></script>
+<script src="lessons.js"></script>
+<script src="compete.js"></script>
 </body>
 </html>

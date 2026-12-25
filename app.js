@@ -14,7 +14,7 @@ function h(tag, props, ...kids) {
     else if (k === 'style') el.style.cssText = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) { if (k == null || k === false) continue; el.append(k instanceof Node ? k : String(k)); }
+  for (const k of kids.flat(Infinity)) { if (k == null || k === false) continue; el.append(k instanceof Node ? k : String(k)); }
   return el;
 }
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -34,6 +34,31 @@ const fmtLong = d => fmtDate(d, { weekday: 'short', month: 'short', day: 'numeri
 const fmtDT = iso => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const fillEl = (el, ...kids) => el.replaceChildren(...kids.flat().filter(x => x != null && x !== false));
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+// Stocks and ETFs (AAPL), crypto pairs (BTC/USD) and options (OCC symbols such as AAPL270115C00190000).
+const OPT_RE = /^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/;
+const SYM_RE = /^([A-Z][A-Z0-9.]{0,9}|[A-Z]{2,6}\/USD|[A-Z]{1,6}\d{6}[CP]\d{8})$/;
+const kindOf = s => OPT_RE.test(s) ? 'option' : /^[A-Z]{2,6}\/USD$/.test(s) ? 'crypto' : 'stock';
+function optParts(s) { const m = OPT_RE.exec(s || ''); return m ? { und: m[1], exp: `20${m[2]}-${m[3]}-${m[4]}`, type: m[5] === 'C' ? 'call' : 'put', strike: +m[6] / 1000 } : null; }
+function symLabel(s) { const o = optParts(s); return o ? `${o.und} ${fmtDate(o.exp, { month: 'short', day: 'numeric', year: '2-digit' })} $${+o.strike.toFixed(2)} ${o.type === 'call' ? 'Call' : 'Put'}` : s; }
+const symTag = s => h('span', { class: 'sym', title: s }, symLabel(s));
+function qtyText(s, q) {
+  q = +q; const k = kindOf(s);
+  if (k === 'option') { const c = q / 100; return intf.format(c) + (Math.abs(c) === 1 ? ' contract' : ' contracts'); }
+  if (k === 'crypto') return q.toLocaleString('en-US', { maximumFractionDigits: 8 });
+  return intf.format(q);
+}
+const unitWord = (s, n = 2) => { const k = kindOf(s); return k === 'option' ? (n === 1 ? 'contract' : 'contracts') : k === 'crypto' ? 'units' : (n === 1 ? 'share' : 'shares'); };
+// Theme colors from the stylesheet, for charts.
+const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function chartBase(extra = {}) {
+  return { autoSize: true, layout: { background: { type: 'solid', color: cssv('--chart-bg') || '#0B111C' }, textColor: cssv('--text-3') || '#8B98AC', fontFamily: getComputedStyle(document.body).fontFamily, fontSize: 11, attributionLogo: false },
+    grid: { vertLines: { color: cssv('--grid') || '#141E2D' }, horzLines: { color: cssv('--grid') || '#141E2D' } },
+    rightPriceScale: { borderColor: cssv('--line') || '#1E2A3C' }, timeScale: { borderColor: cssv('--line') || '#1E2A3C' },
+    crosshair: { vertLine: { color: cssv('--text-3'), labelBackgroundColor: cssv('--raise') }, horzLine: { color: cssv('--text-3'), labelBackgroundColor: cssv('--raise') } }, ...extra };
+}
+// Extensions (theme, chart tools, research, analytics, competitions) register here; see the other script files.
+const EXT = { views: {}, dock: {}, setTabs: {}, chart: null, onRender: [], onUser: [], onTheme: [], pfExtra: null, lbExtra: null, ticketExtra: null };
+const xc = (m, ...a) => { try { return EXT.chart?.[m]?.(...a); } catch (e) { console.error(e); } };
 
 const ET = 'America/New_York';
 const etToday = () => new Date().toLocaleDateString('en-CA', { timeZone: ET });
@@ -63,9 +88,9 @@ const S = {
   board: [], boardFor: '', spyDaily: null, notice: '', mkErr: '', lastPoll: null,
   loaded: { contests: false, mine: false, board: false },
   sym: (store.get('tp.sym') || 'SPY').toUpperCase(), range: store.get('tp.range') || '1D', ctype: store.get('tp.ctype') || 'candles',
-  dock: ['positions', 'orders', 'activity', 'stats', 'news'].includes(store.get('tp.dock')) ? store.get('tp.dock') : 'positions', side: 'buy', sparks: {}, bars: null, barsKey: '', barsErr: '',
+  dock: store.get('tp.dock') || 'positions', side: 'buy', sparks: {}, bars: null, barsKey: '', barsErr: '',
   orders: [], adjs: [], watch: new Set(), alerts: [], notifs: [], final: new Map(), prof: new Map(), tradable: new Map(), otype: 'market',
-  ind: new Set((store.get('tp.ind') || '').split(',').filter(Boolean)), lines: (() => { try { return JSON.parse(store.get('tp.lines') || '{}') || {}; } catch { return {}; } })(),
+  trail: 5, prefs: {},
   hostHalted: [], pendingJoin: '',
 };
 if (!['1D', '5D', '1M', '3M', '1Y', '5Y'].includes(S.range)) S.range = '1D';
@@ -226,7 +251,7 @@ let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4200); }
 function empty(title, body, ...actions) { return h('div', { class: 'card' }, h('div', { class: 'empty' }, h('h2', null, title), h('p', null, body), actions.length ? h('div', { class: 'actions' }, actions) : null)); }
 function skeleton(rows = 4) { return h('div', { class: 'card' }, h('div', { class: 'empty', style: 'gap:12px;justify-items:stretch' }, Array.from({ length: rows }, (_, i) => h('div', { class: 'skel', style: `width:${90 - i * 12}%` })))); }
-const sessionLabel = q => S.clock?.is_open ? 'today' : (q?.time ? fmtShort(q.time) : 'last close');
+const sessionLabel = q => q && kindOf(q.symbol) === 'crypto' ? 'since midnight UTC' : S.clock?.is_open ? 'today' : (q?.time ? fmtShort(q.time) : 'last close');
 function asOfLabel(t) {
   if (!t) return '';
   const closeish = !S.clock?.is_open && fmtTime(t) === '4:00 PM';
@@ -236,7 +261,12 @@ function marketStatusText() {
   const c = S.clock;
   return !c ? 'Market hours unavailable' : c.is_open ? 'Market open · closes ' + fmtTime(c.next_close) : 'Market closed · opens ' + fmtWhen(c.next_open);
 }
-function setStatus(el) { if (!el) return; el.classList.toggle('open', !!S.clock?.is_open); el.querySelector('span:last-child').textContent = marketStatusText(); }
+function setStatus(el, sym) {
+  if (!el) return;
+  const crypto = sym && kindOf(sym) === 'crypto';
+  el.classList.toggle('open', crypto || !!S.clock?.is_open);
+  el.querySelector('span:last-child').textContent = crypto ? 'Crypto trades 24/7' : marketStatusText();
+}
 function confirmBtn(label, armedLabel, run, cls = 'btn btn-danger btn-sm') {
   const b = h('button', { class: cls, type: 'button' }, label);
   let t = 0;
@@ -286,7 +316,7 @@ function renderTop() {
   box.replaceChildren(h('button', { class: 'me-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Account menu', onclick: e => { e.stopPropagation(); $('#notif').hidden = true; menu.hidden = !menu.hidden; } }, (name || S.user.email || '?')[0].toUpperCase()), menu);
 }
 $('#contest-select').addEventListener('change', e => setActive(e.target.value));
-document.addEventListener('click', () => { const m = $('#account .menu'); if (m) m.hidden = true; $('#notif').hidden = true; $('#ind-menu').hidden = true; $('#ind-btn').setAttribute('aria-expanded', 'false'); });
+document.addEventListener('click', () => { const m = $('#account .menu'); if (m) m.hidden = true; $('#notif').hidden = true; });
 function renderNotice() {
   const el = $('#notice'); let msg = '';
   if (S.notice) msg = S.notice; else if (S.mkErr && !S.quotes.size) msg = S.mkErr;
@@ -295,31 +325,34 @@ function renderNotice() {
 
 /* ---------- Chart ---------- */
 let chart = null, cSeries = null, lSeries = null, vSeries = null, prevLine = null;
+function chartTheme() {
+  const up = cssv('--up') || '#22B07D', down = cssv('--down') || '#F0525A', gold = cssv('--gold') || '#D4A73F';
+  return { up, down, gold, base: chartBase({ rightPriceScale: { borderColor: cssv('--line'), scaleMargins: { top: 0.08, bottom: 0.24 }, minimumWidth: 72 }, timeScale: { borderColor: cssv('--line'), rightOffset: 4, barSpacing: 7 } }) };
+}
 function ensureChart() {
   if (chart || !LWC) return;
-  chart = LWC.createChart($('#chart'), {
-    autoSize: true,
-    layout: { background: { type: 'solid', color: '#0B111C' }, textColor: '#8B98AC', fontFamily: getComputedStyle(document.body).fontFamily, fontSize: 11 },
-    grid: { vertLines: { color: '#141E2D' }, horzLines: { color: '#141E2D' } },
-    rightPriceScale: { borderColor: '#1E2A3C', scaleMargins: { top: 0.08, bottom: 0.24 }, minimumWidth: 72 },
-    timeScale: { borderColor: '#1E2A3C', rightOffset: 4, barSpacing: 7 },
-    crosshair: { mode: LWC.CrosshairMode.Normal, vertLine: { color: '#55647A', labelBackgroundColor: '#1A273C' }, horzLine: { color: '#55647A', labelBackgroundColor: '#1A273C' } },
-    localization: { priceFormatter: p => pnum(p) },
-  });
-  cSeries = chart.addCandlestickSeries({ upColor: '#22B07D', downColor: '#F0525A', borderVisible: false, wickUpColor: '#22B07D', wickDownColor: '#F0525A', priceLineColor: '#D4A73F' });
-  lSeries = chart.addAreaSeries({ lineColor: '#D4A73F', topColor: 'rgba(212,167,63,.22)', bottomColor: 'rgba(212,167,63,0)', lineWidth: 2, priceLineColor: '#D4A73F', visible: false });
+  const t = chartTheme();
+  chart = LWC.createChart($('#chart'), { ...t.base, layout: { ...t.base.layout, attributionLogo: true }, crosshair: { mode: LWC.CrosshairMode.Normal, ...t.base.crosshair }, localization: { priceFormatter: p => pnum(p) } });
+  cSeries = chart.addCandlestickSeries({ upColor: t.up, downColor: t.down, borderVisible: false, wickUpColor: t.up, wickDownColor: t.down, priceLineColor: t.gold });
+  lSeries = chart.addAreaSeries({ lineColor: t.gold, topColor: 'rgba(212,167,63,.22)', bottomColor: 'rgba(212,167,63,0)', lineWidth: 2, priceLineColor: t.gold, visible: false });
   vSeries = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-  chart.subscribeCrosshairMove(p => renderOhlc(p?.time != null ? p.seriesData.get(cSeries) : null, p?.time != null ? p.seriesData.get(vSeries) : null));
-  chart.subscribeClick(p => {
-    if (!drawing || !p?.point) return;
-    const price = (S.ctype === 'candles' ? cSeries : lSeries).coordinateToPrice(p.point.y);
-    if (price == null || !(price > 0)) return;
-    S.lines[S.sym] = [...(S.lines[S.sym] || []), +price.toFixed(price < 1 ? 4 : 2)].slice(-10);
-    store.set('tp.lines', JSON.stringify(S.lines)); setDrawing(false); drawMarks(); renderToolbar();
-  });
-  chart.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && rsiChart) rsiChart.timeScale().setVisibleLogicalRange(r); });
+  chart.subscribeCrosshairMove(p => { renderOhlc(p?.time != null ? p.seriesData.get(cSeries) : null, p?.time != null ? p.seriesData.get(vSeries) : null); xc('crosshair', p); });
+  xc('init', chart);
 }
+// Re-color every chart after a theme change.
+function applyChartTheme() {
+  if (chart) {
+    const t = chartTheme();
+    chart.applyOptions({ layout: t.base.layout, grid: t.base.grid, rightPriceScale: { borderColor: cssv('--line') }, timeScale: { borderColor: cssv('--line') }, crosshair: t.base.crosshair });
+    cSeries.applyOptions({ upColor: t.up, downColor: t.down, wickUpColor: t.up, wickDownColor: t.down, priceLineColor: t.gold });
+    lSeries.applyOptions({ lineColor: t.gold, priceLineColor: t.gold });
+    if (S.bars) vSeries.setData(S.bars.map(b => ({ time: b.time, value: b.volume, color: volColor(b) })));
+  }
+  for (const c of [pChart, lbChart]) if (c) { const b = chartBase(); c.applyOptions({ layout: { ...b.layout, background: { type: 'solid', color: cssv('--panel') } }, grid: { horzLines: b.grid.horzLines }, rightPriceScale: b.rightPriceScale, timeScale: b.timeScale }); }
+  EXT.onTheme.forEach(f => f());
+}
+const volColor = b => b.close >= b.open ? (cssv('--up-vol') || 'rgba(34,176,125,.35)') : (cssv('--down-vol') || 'rgba(240,82,90,.35)');
 function toTime(iso) { return INTRADAY[S.range] ? etSeconds(Date.parse(iso)) : etDay(iso); }
 async function loadBars() {
   const sym = S.sym, range = S.range, key = sym + range;
@@ -330,7 +363,7 @@ async function loadBars() {
     const r = await market('bars', { symbol: sym, range });
     if (S.barsKey !== key) return;
     const seen = new Set();
-    S.bars = (r.bars || []).map(b => ({ time: toTime(b.t), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v }))
+    S.bars = (r.bars || []).map(b => ({ time: toTime(b.t), ts: Date.parse(b.t), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v }))
       .filter(b => !seen.has(b.time) && seen.add(b.time));
   } catch (e) { if (S.barsKey === key) { S.bars = []; S.barsErr = e.message; } }
   drawChart();
@@ -338,36 +371,36 @@ async function loadBars() {
 function drawChart() {
   ensureChart(); if (!chart) return;
   const note = $('#chart-note'); const bars = S.bars || [];
-  if (!bars.length) { note.hidden = false; note.textContent = S.barsErr || 'No price history for this range.'; cSeries.setData([]); lSeries.setData([]); vSeries.setData([]); drawIndicators(); return; }
+  if (!bars.length) { note.hidden = false; note.textContent = S.barsErr || 'No price history for this range.'; cSeries.setData([]); lSeries.setData([]); vSeries.setData([]); xc('draw'); return; }
   note.hidden = true;
   const candles = S.ctype === 'candles';
   chart.applyOptions({ timeScale: { timeVisible: !!INTRADAY[S.range], secondsVisible: false } });
   cSeries.applyOptions({ visible: candles }); lSeries.applyOptions({ visible: !candles });
   cSeries.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
   lSeries.setData(bars.map(b => ({ time: b.time, value: b.close })));
-  vSeries.setData(bars.map(b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? 'rgba(34,176,125,.35)' : 'rgba(240,82,90,.35)' })));
+  vSeries.setData(bars.map(b => ({ time: b.time, value: b.volume, color: volColor(b) })));
   if (prevLine) { cSeries.removePriceLine(prevLine); prevLine = null; }
   const q = qv(S.sym);
-  if (S.range === '1D' && q?.prev) prevLine = cSeries.createPriceLine({ price: q.prev, color: '#55647A', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Prev close' });
+  if (S.range === '1D' && q?.prev && kindOf(S.sym) === 'stock') prevLine = cSeries.createPriceLine({ price: q.prev, color: cssv('--text-3'), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Prev close' });
   liveCandle(true);
-  drawIndicators(); drawMarks();
+  xc('draw'); drawMarks();
   chart.timeScale().fitContent();
   renderOhlc(null, null);
 }
 // While the market is open, extend the chart with the live price (server candles lag 15 minutes).
 function liveCandle(silent) {
-  if (!chart || !S.bars?.length || !S.clock?.is_open) return;
+  if (!chart || !S.bars?.length || !(S.clock?.is_open || kindOf(S.sym) === 'crypto')) return;
   const tf = INTRADAY[S.range]; if (!tf) return;
-  const q = qv(S.sym); if (!q || !q.time || etDay(q.time) !== etToday()) return;
+  const q = qv(S.sym); if (!q || !q.time || (kindOf(S.sym) !== 'crypto' && etDay(q.time) !== etToday())) return;
   const t = Math.floor(etSeconds(Date.parse(q.time)) / (tf * 60)) * tf * 60;
   const last = S.bars[S.bars.length - 1];
   if (t < last.time) return;
   let bar;
   if (t === last.time) { bar = last; bar.close = q.price; bar.high = Math.max(bar.high, q.price); bar.low = Math.min(bar.low, q.price); }
-  else { bar = { time: t, open: last.close, high: Math.max(last.close, q.price), low: Math.min(last.close, q.price), close: q.price, volume: 0 }; S.bars.push(bar); }
+  else { bar = { time: t, ts: last.ts + (t - last.time) * 1000, open: last.close, high: Math.max(last.close, q.price), low: Math.min(last.close, q.price), close: q.price, volume: 0 }; S.bars.push(bar); }
   cSeries.update({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
   lSeries.update({ time: bar.time, value: bar.close });
-  if (!silent) renderOhlc(null, null);
+  if (!silent) { renderOhlc(null, null); xc('live', bar); }
 }
 function renderOhlc(c, v) {
   const el = $('#ohlc');
@@ -380,13 +413,14 @@ function renderOhlc(c, v) {
   el.replaceChildren(...parts);
 }
 $('#ranges').addEventListener('click', e => { const b = e.target.closest('button[data-r]'); if (!b) return; S.range = b.dataset.r; store.set('tp.range', S.range); renderToolbar(); loadBars(); });
-$('#ctype').addEventListener('click', e => { const b = e.target.closest('button[data-t]'); if (!b) return; S.ctype = b.dataset.t; store.set('tp.ctype', S.ctype); renderToolbar(); drawChart(); });
+$('#ctype').addEventListener('click', e => { const b = e.target.closest('button[data-t]'); if (!b) return; setCtype(b.dataset.t); });
+function setCtype(t) { S.ctype = t; store.set('tp.ctype', S.ctype); renderToolbar(); drawChart(); }
+function setRange(r) { S.range = r; store.set('tp.range', S.range); renderToolbar(); loadBars(); }
 function renderToolbar() {
   $$('#ranges button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.r === S.range)));
   $$('#ctype button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === S.ctype)));
   $$('#dock-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.d === S.dock)));
-  $('#clear-btn').hidden = !(S.lines[S.sym] || []).length;
-  $('#ind-btn').textContent = S.ind.size ? 'Indicators · ' + S.ind.size : 'Indicators';
+  xc('toolbar');
   const open = S.orders.filter(o => o.status === 'open').length;
   const ob = $('#dock-tabs button[data-d=orders]'); if (ob) ob.textContent = open ? 'Orders · ' + open : 'Orders';
 }
@@ -398,7 +432,9 @@ function selectSymbol(sym) {
   S.sym = sym; store.set('tp.sym', sym);
   if (changed) {
     const held = +(S.positions.find(p => p.symbol === sym)?.qty || 0);
-    S.side = held < 0 ? 'cover' : 'buy'; $('#qty').value = held ? Math.abs(held) : 10; $('#ticket-msg').textContent = ''; $('#o-price').value = ''; setDrawing(false);
+    const k = kindOf(sym);
+    S.side = held < 0 ? 'cover' : 'buy'; $('#qty').value = held ? Math.abs(k === 'option' ? held / 100 : held) : k === 'option' ? 1 : k === 'crypto' ? '' : 10; $('#ticket-msg').textContent = ''; $('#o-price').value = ''; $('#o-limit').value = ''; $('#o-tp').value = ''; $('#o-sl').value = '';
+    xc('symbol', sym);
   }
   if (S.view !== 'trade') go('trade'); else { render(); }
   loadBars();
@@ -407,16 +443,17 @@ function selectSymbol(sym) {
 const openStock = selectSymbol;
 function renderSymbol() {
   const q = qv(S.sym);
-  $('#s-sym').textContent = S.sym;
-  $('#s-name').textContent = q?.name || S.names.get(S.sym) || '';
+  $('#s-sym').textContent = symLabel(S.sym);
+  const op = optParts(S.sym);
+  $('#s-name').textContent = op ? `Option on ${op.und} · 1 contract = 100 shares · expires ${fmtLong(op.exp)}` : q?.name || S.names.get(S.sym) || '';
   const last = $('#s-last'); last.textContent = q ? pnum(q.price) : '–'; last.className = 'px' + flashCls(S.sym);
   const ch = $('#s-chg'); ch.className = 'ch ' + (q ? tone(q.chg) : 'flat'); ch.textContent = q ? chgText(q.chg, q.chgPct) + ' ' + sessionLabel(q) : '';
   $('#s-asof').textContent = q ? asOfLabel(q.time) : '';
   const ne = stockProfile(S.sym)?.next_earnings; const chip = $('#s-earn');
   const soon = ne && (pDate(ne.date) - pDate(etToday())) / 864e5 <= 45;
   chip.hidden = !soon; if (soon) { chip.textContent = 'Earnings ' + earnDate(ne, true); chip.title = 'Next earnings report' + (ne.eps_forecast != null ? ` · EPS estimate $${ne.eps_forecast.toFixed(2)}` : ''); }
-  setStatus($('#s-status'));
-  $('#t-sym').textContent = S.sym;
+  setStatus($('#s-status'), S.sym);
+  $('#t-sym').textContent = symLabel(S.sym);
   const on = S.watch.has(S.sym); const star = $('#s-star');
   star.setAttribute('aria-pressed', String(on)); star.title = on ? 'Remove from watchlist' : 'Add to watchlist'; star.setAttribute('aria-label', star.title);
   $('#s-alert').classList.toggle('on', S.alerts.some(a => a.symbol === S.sym));
@@ -455,28 +492,28 @@ function holdingRows() {
 }
 function positionsTable(rows, full) {
   return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r hide-sm' }, 'Avg cost'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Market value'), h('th', { class: 'r' }, 'Total P&L'), full ? h('th', { class: 'r hide-sm' }, S.clock?.is_open ? 'Today' : 'Last session') : null)),
+    h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r hide-sm' }, 'Avg cost'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Market value'), h('th', { class: 'r' }, 'Total P&L'), full ? h('th', { class: 'r hide-sm' }, S.clock?.is_open ? 'Today' : 'Last session') : null)),
     h('tbody', null, rows.map(r => h('tr', { class: 'link', onclick: () => selectSymbol(r.sym) },
-      h('td', null, h('span', { class: 'sym' }, r.sym), r.qty < 0 ? h('span', { class: 'tag short' }, 'Short') : null, S.tradable.get(r.sym) === false ? h('span', { class: 'tag halt', title: 'Not trading. The host can settle this position.' }, 'Not trading') : null, full ? h('span', { class: 'co' }, r.q?.name || ' ') : null),
-      h('td', { class: 'r num' }, intf.format(r.qty)),
+      h('td', null, symTag(r.sym), r.qty < 0 ? h('span', { class: 'tag short' }, 'Short') : null, kindOf(r.sym) !== 'stock' ? h('span', { class: 'tag' }, kindOf(r.sym) === 'option' ? 'Option' : 'Crypto') : null, S.tradable.get(r.sym) === false ? h('span', { class: 'tag halt', title: 'Not trading. The host can settle this position.' }, 'Not trading') : null, full ? h('span', { class: 'co' }, r.q?.name || ' ') : null),
+      h('td', { class: 'r num' }, qtyText(r.sym, Math.abs(r.qty))),
       h('td', { class: 'r num hide-sm t2' }, pnum(r.avg)),
       h('td', { class: 'r num' + flashCls(r.sym) }, pnum(r.px)),
       h('td', { class: 'r num' }, usd.format(r.mv)),
       h('td', { class: 'r num ' + tone(r.gain) }, fmtSigned(r.gain) + ' (' + fmtPct(r.gainPct) + ')'),
       full ? h('td', { class: 'r num hide-sm ' + tone(r.day) }, fmtSigned(r.day)) : null)))));
 }
-const ADJ_LABEL = { split: 'Split', dividend: 'Dividend', stock_dividend: 'Stock dividend', spin_off: 'Spin-off', rename: 'Symbol change', cash_merger: 'Acquired', stock_merger: 'Merger', worthless: 'Removed', settled: 'Settled' };
+const ADJ_LABEL = { option_expired: 'Option expired', split: 'Split', dividend: 'Dividend', stock_dividend: 'Stock dividend', spin_off: 'Spin-off', rename: 'Symbol change', cash_merger: 'Acquired', stock_merger: 'Merger', worthless: 'Removed', settled: 'Settled' };
 function activityTable(full) {
   const items = [...S.trades.map(t => ({ at: t.created_at, t })), ...S.adjs.map(a => ({ at: a.created_at, a }))].sort((x, y) => y.at.localeCompare(x.at)).slice(0, full ? 200 : 50);
   return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Amount'))),
+    h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Amount'))),
     h('tbody', null, items.map(({ t, a }) => {
       if (a) {
         const dq = a.qty_before != null && a.qty_after != null ? +a.qty_after - +a.qty_before : 0; const cash = +a.cash_change;
         return h('tr', { class: 'link', title: a.note, onclick: () => selectSymbol(a.symbol) },
           h('td', { class: 'num t2' }, fmtDT(a.created_at)),
           h('td', { style: 'white-space:normal' }, h('span', { class: 'gold' }, ADJ_LABEL[a.kind] || a.kind), ' ', h('span', { class: 'sym' }, a.symbol), h('span', { class: 'co' }, a.note)),
-          h('td', { class: 'r num' }, dq ? (dq > 0 ? '+' : '−') + intf.format(Math.abs(dq)) : '–'),
+          h('td', { class: 'r num' }, dq ? (dq > 0 ? '+' : '−') + qtyText(a.symbol, Math.abs(dq)) : '–'),
           h('td', { class: 'r num' }, '–'),
           h('td', { class: 'r num ' + tone(cash) }, cash ? fmtSigned(cash) : '–'));
       }
@@ -484,8 +521,8 @@ function activityTable(full) {
       const amt = +t.qty * +t.price + (out ? +t.fee : -t.fee);
       return h('tr', { class: 'link', onclick: () => selectSymbol(t.symbol) },
         h('td', { class: 'num t2' }, fmtDT(t.created_at)),
-        h('td', null, h('span', { class: out ? 'up' : 'down' }, verbs[t.side] || t.side), ' ', h('span', { class: 'sym' }, t.symbol)),
-        h('td', { class: 'r num' }, intf.format(+t.qty)),
+        h('td', null, h('span', { class: out ? 'up' : 'down' }, verbs[t.side] || t.side), ' ', symTag(t.symbol), t.note ? h('span', { class: 'co', title: t.note }, '“' + t.note + '”') : null),
+        h('td', { class: 'r num' }, qtyText(t.symbol, +t.qty)),
         h('td', { class: 'r num' }, pnum(+t.price)),
         h('td', { class: 'r num' }, (out ? '−' : '+') + usd.format(amt)));
     }))));
@@ -500,7 +537,9 @@ function renderDock() {
   } else if (S.dock === 'activity') {
     box.replaceChildren(S.trades.length || S.adjs.length ? activityTable(false) : h('div', { class: 'empty-row' }, 'Your filled orders will show up here.'));
   } else if (S.dock === 'news') {
-    box.replaceChildren(newsList([S.sym], 12, 'No recent headlines for ' + S.sym + '.'));
+    box.replaceChildren(newsList([optParts(S.sym)?.und || S.sym], 12, 'No recent headlines for ' + symLabel(S.sym) + '.'));
+  } else if (EXT.dock[S.dock]) {
+    EXT.dock[S.dock].render(box);
   } else {
     const q = qv(S.sym); const pr = stockProfile(S.sym);
     const kv = (k, v, cls = '') => h('div', null, h('dt', null, k), h('dd', { class: 'num ' + cls }, v));
@@ -523,7 +562,8 @@ function wlRowFrom(x, volume) {
     h('span', { class: 'p num' }, pnum(x.price)),
     h('span', { class: 'c num ' + (pct == null ? 'flat' : tone(pct)) }, pct == null ? '' : fmtPct(pct)));
 }
-$('#dock-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-d]'); if (!b) return; S.dock = b.dataset.d; store.set('tp.dock', S.dock); renderToolbar(); renderDock(); });
+$('#dock-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-d]'); if (!b) return; setDock(b.dataset.d); });
+function setDock(d) { S.dock = d; store.set('tp.dock', S.dock); renderToolbar(); renderDock(); }
 
 /* ---------- News ---------- */
 // Headlines from Alpaca's news feed (Benzinga), cached for three minutes per symbol list.
@@ -616,116 +656,176 @@ function renderOverview() {
 }
 
 /* ---------- Order ticket ---------- */
-function orderCheck(sym, side, n) {
-  const c = activeContest(); const q = qv(sym); const fail = m => ({ ok: false, msg: m });
-  if (!c) return fail('Pick a contest first.');
-  const p = myPortfolio(); if (!p) return fail('Join ' + c.name + ' to trade.');
-  const st = status(c);
-  if (st === 'upcoming') return fail('Trading in this contest opens ' + fmtLong(c.starts_on) + '.');
-  if (st === 'ended') return fail('This contest has ended.');
-  if (S.clock && !S.clock.is_open) return fail('Market closed. Market orders open ' + fmtWhen(S.clock.next_open) + '. Limit and stop orders can be placed now.');
-  if (!q) return fail('Waiting for a live price…');
-  if (!Number.isInteger(n) || n <= 0) return fail('Enter a whole number of shares.');
-  const s = summary(p, S.positions); const fee = +c.fee; const held = +(S.positions.find(x => x.symbol === sym)?.qty || 0); const gross = n * q.price;
-  if (side === 'buy') { if (held < 0) return fail('You’re short ' + sym + '. Use Cover to buy it back.'); if (gross + fee > s.bp) return fail('Not enough buying power. Max about ' + maxQty(sym, side) + ' shares.'); }
-  if (side === 'sell') { if (held <= 0) return fail('You don’t own any ' + sym + '.'); if (n > held) return fail('You own ' + held + ' shares.'); }
-  if (side === 'short') { if (!c.allow_shorts) return fail('Short selling is off in this contest.'); if (held > 0) return fail('Sell your ' + sym + ' shares before shorting it.'); if (s.shortLiab + gross > s.equity) return fail('Shorts can’t exceed your account value. Max about ' + maxQty(sym, side) + ' shares.'); }
-  if (side === 'cover') { if (held >= 0) return fail('You have no short position in ' + sym + '.'); if (n > -held) return fail('You’re short ' + (-held) + ' shares.'); if (gross + fee > s.cash) return fail('Not enough cash to cover.'); }
-  return { ok: true };
+// Quantity typed on the ticket: shares for stocks, contracts for options (100 shares each), units for crypto (fractions ok).
+function parseQty(sym, raw) {
+  const k = kindOf(sym), n = Number(raw);
+  if (!(n > 0) || !Number.isFinite(n)) return { err: k === 'option' ? 'Enter how many contracts.' : k === 'crypto' ? 'Enter an amount above 0.' : 'Enter a whole number of shares.' };
+  if (k === 'crypto') { if (Math.round(n * 1e8) / 1e8 !== n) return { err: 'Crypto amounts go to 8 decimal places.' }; return { n, qty: n }; }
+  if (!Number.isInteger(n)) return { err: k === 'option' ? 'Options trade in whole contracts.' : 'Enter a whole number of shares.' };
+  return { n, qty: k === 'option' ? n * 100 : n };
 }
-function maxQty(sym, side) {
-  const p = myPortfolio(); const q = qv(sym); const c = activeContest(); if (!p || !q || !c) return 0;
-  const s = summary(p, S.positions); const held = +(S.positions.find(x => x.symbol === sym)?.qty || 0); const fee = +c.fee;
-  if (side === 'buy') return Math.max(0, Math.floor((s.bp - fee) / q.price));
-  if (side === 'sell') return Math.max(0, held);
-  if (side === 'short') return held > 0 ? 0 : Math.max(0, Math.floor((s.equity - s.shortLiab) / q.price));
-  return Math.max(0, Math.min(-held, Math.floor((s.cash - fee) / q.price)));
-}
-let submitting = false;
-function pendingCheck(sym, side, n, px) {
-  const c = activeContest(); const fail = m => ({ ok: false, msg: m });
+const heldQty = sym => +(S.positions.find(x => x.symbol === sym)?.qty || 0);
+// Rules every order shares, market or pending.
+function baseCheck(sym, side, pq) {
+  const c = activeContest(); const fail = m => ({ ok: false, msg: m }); const k = kindOf(sym); const lbl = symLabel(sym);
   if (!c) return fail('Pick a contest first.');
   if (!myPortfolio()) return fail('Join ' + c.name + ' to trade.');
   if (status(c) === 'ended') return fail('This contest has ended.');
-  if (!Number.isInteger(n) || n <= 0) return fail('Enter a whole number of shares.');
-  if (!(px > 0)) return fail('Enter a ' + S.otype + ' price.');
-  const held = +(S.positions.find(x => x.symbol === sym)?.qty || 0);
-  if (side === 'buy' && held < 0) return fail('You’re short ' + sym + '. Use Cover to buy it back.');
-  if (side === 'sell' && held <= 0) return fail('You don’t own any ' + sym + '.');
-  if (side === 'sell' && n > held) return fail('You own ' + held + ' shares.');
+  if (pq.err) return fail(pq.err);
+  if (k === 'option' && !c.allow_options && (side === 'buy' || side === 'short')) return fail('Options trading is off in this contest.');
+  if (k === 'crypto' && !c.allow_crypto && side === 'buy') return fail('Crypto trading is off in this contest.');
+  if (k === 'crypto' && (side === 'short' || side === 'cover')) return fail('Crypto can’t be sold short in Tradepit.');
+  const op = optParts(sym); if (op && op.exp < etToday()) return fail('This option has expired.');
+  const held = heldQty(sym), n = pq.qty;
+  if (side === 'buy' && held < 0) return fail('You’re short ' + lbl + '. Use Cover to buy it back.');
+  if (side === 'sell' && held <= 0) return fail('You don’t own any ' + lbl + '.');
+  if (side === 'sell' && n > held + 1e-9) return fail('You own ' + qtyText(sym, held) + (k === 'stock' ? ' shares.' : '.'));
   if (side === 'short' && !c.allow_shorts) return fail('Short selling is off in this contest.');
-  if (side === 'short' && held > 0) return fail('Sell your ' + sym + ' shares before shorting it.');
-  if (side === 'cover' && held >= 0) return fail('You have no short position in ' + sym + '.');
-  if (side === 'cover' && n > -held) return fail('You’re short ' + (-held) + ' shares.');
+  if (side === 'short' && held > 0) return fail('Sell your ' + lbl + ' before shorting it.');
+  if (side === 'cover' && held >= 0) return fail('You have no short position in ' + lbl + '.');
+  if (side === 'cover' && n > -held + 1e-9) return fail('You’re short ' + qtyText(sym, -held) + '.');
+  return { ok: true };
+}
+function orderCheck(sym, side, pq) {
+  const c = activeContest(); const q = qv(sym); const fail = m => ({ ok: false, msg: m });
+  const b = baseCheck(sym, side, pq); if (!b.ok) return b;
+  const st = status(c);
+  if (st === 'upcoming') return fail('Trading in this contest opens ' + fmtLong(c.starts_on) + '.');
+  if (kindOf(sym) !== 'crypto' && S.clock && !S.clock.is_open) return fail('Market closed. Market orders open ' + fmtWhen(S.clock.next_open) + '. Other order types can be placed now.');
+  if (!q) return fail('Waiting for a live price…');
+  const p = myPortfolio(); const s = summary(p, S.positions); const fee = +c.fee; const gross = pq.qty * q.price;
+  if (side === 'buy' && gross + fee > s.bp) return fail('Not enough buying power. Max about ' + maxQtyText(sym, side) + '.');
+  if (side === 'short' && s.shortLiab + gross > s.equity) return fail('Shorts can’t exceed your account value. Max about ' + maxQtyText(sym, side) + '.');
+  if (side === 'cover' && gross + fee > s.cash) return fail('Not enough cash to cover.');
+  return { ok: true };
+}
+// Largest quantity, in ticket units (shares, contracts or crypto units).
+function maxQty(sym, side) {
+  const p = myPortfolio(); const q = qv(sym); const c = activeContest(); if (!p || !q || !c) return 0;
+  const k = kindOf(sym), per = k === 'option' ? 100 : 1, round = v => k === 'crypto' ? Math.floor(v * 1e6) / 1e6 : Math.floor(v);
+  const s = summary(p, S.positions); const held = heldQty(sym); const fee = +c.fee; const unit = q.price * per;
+  if (side === 'buy') return Math.max(0, round((s.bp - fee) / unit));
+  if (side === 'sell') return Math.max(0, held / per);
+  if (side === 'short') return held > 0 ? 0 : Math.max(0, round((s.equity - s.shortLiab) / unit));
+  return Math.max(0, Math.min(-held / per, round((s.cash - fee) / unit)));
+}
+const maxQtyText = (sym, side) => { const m = maxQty(sym, side); return kindOf(sym) === 'option' ? qtyText(sym, m * 100) : qtyText(sym, m) + (kindOf(sym) === 'stock' ? ' shares' : ''); };
+let submitting = false;
+const exitsWanted = () => !$('#o-exits').hidden && $('#o-exits').open;
+function exitPrices() { const tp = Number($('#o-tp').value), sl = Number($('#o-sl').value); return { tp: tp > 0 ? tp : null, sl: sl > 0 ? sl : null }; }
+function exitCheck(side, ref) {
+  if (!exitsWanted()) return { ok: true };
+  const { tp, sl } = exitPrices();
+  if (!tp && !sl) return { ok: false, msg: 'Enter a take-profit or stop-loss price, or close the exits section.' };
+  if (!ref) return { ok: true };
+  if (side === 'buy' && ((tp && tp <= ref) || (sl && sl >= ref))) return { ok: false, msg: 'For a buy, the take-profit goes above ' + pfmt(ref) + ' and the stop-loss below it.' };
+  if (side === 'short' && ((tp && tp >= ref) || (sl && sl <= ref))) return { ok: false, msg: 'For a short, the take-profit goes below ' + pfmt(ref) + ' and the stop-loss above it.' };
+  return { ok: true };
+}
+function pendingCheck(sym, side, pq) {
+  const c = activeContest(); const fail = m => ({ ok: false, msg: m }); const ot = S.otype;
+  const b = baseCheck(sym, side, pq); if (!b.ok) return b;
+  const px = Number($('#o-price').value), lim = Number($('#o-limit').value), trail = Number($('#o-trail').value);
+  if (ot === 'trailing') { if (!(trail >= 0.1 && trail <= 50)) return fail('Choose a trail between 0.1% and 50%.'); }
+  else if (!(px > 0)) return fail('Enter a ' + (ot === 'limit' ? 'limit' : 'stop') + ' price.');
+  if (ot === 'stop_limit' && !(lim > 0)) return fail('Enter the limit price: the worst price you’ll accept once the stop triggers.');
+  const ex = exitCheck(side, ot === 'limit' ? px : null); if (!ex.ok) return ex;
   const up = side === 'buy' || side === 'cover';
   const verb = { buy: 'Buys', sell: 'Sells', short: 'Shorts', cover: 'Covers' }[side];
-  const when = S.otype === 'limit' ? (up ? `at ${pfmt(px)} or lower` : `at ${pfmt(px)} or higher`) : (up ? `once it rises to ${pfmt(px)} or higher` : `once it falls to ${pfmt(px)} or lower`);
-  return { ok: true, msg: `${verb} ${sym} ${when}, checked every 15 seconds while the market is open.` + (status(c) === 'upcoming' ? ' Contest trading starts ' + fmtLong(c.starts_on) + '.' : '') };
+  const lbl = symLabel(sym);
+  const when = ot === 'limit' ? (up ? `at ${pfmt(px)} or lower` : `at ${pfmt(px)} or higher`)
+    : ot === 'stop' ? (up ? `once it rises to ${pfmt(px)} or higher` : `once it falls to ${pfmt(px)} or lower`)
+    : ot === 'stop_limit' ? (up ? `once it rises to ${pfmt(px)}, then only at ${pfmt(lim)} or lower` : `once it falls to ${pfmt(px)}, then only at ${pfmt(lim)} or higher`)
+    : (up ? `if it rises ${trail}% from its lowest price after you place this` : `if it falls ${trail}% from its highest price after you place this`);
+  const cadence = kindOf(sym) === 'crypto' ? 'checked every 2 minutes, any time of day' : 'checked every 15 seconds while the market is open';
+  return { ok: true, msg: `${verb} ${lbl} ${when}, ${cadence}.` + (exitsWanted() ? ' Exits start once it fills; when one fills, the other is canceled.' : '') + (status(c) === 'upcoming' ? ' Contest trading starts ' + fmtLong(c.starts_on) + '.' : '') };
 }
 function renderTicket() {
-  const sym = S.sym, side = S.side, n = Number($('#qty').value);
+  const sym = S.sym, side = S.side, k = kindOf(sym);
+  const pq = parseQty(sym, $('#qty').value);
   const q = qv(sym); const c = activeContest(); const fee = +(c?.fee || 0); const p = myPortfolio();
   const ot = S.otype, pending = ot !== 'market', px = Number($('#o-price').value);
   $$('#otype button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === ot)));
-  $('#o-px-row').hidden = !pending; $('#o-px-label').textContent = ot === 'stop' ? 'Stop price' : 'Limit price';
-  $$('#side button').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.side === side)); b.hidden = (b.dataset.side === 'short' || b.dataset.side === 'cover') && c && !c.allow_shorts; });
-  const unit = pending ? (px > 0 ? px : 0) : q ? q.price : 0;
-  const gross = unit && Number.isFinite(n) && n > 0 ? n * unit : 0; const inflow = side === 'sell' || side === 'short';
-  const line = (k, v, cls) => h('div', { class: cls || null }, h('dt', null, k), h('dd', { class: 'num' }, v));
-  $('#lines').replaceChildren(line(S.clock?.is_open ? 'Market price' : 'Last close', q ? pnum(q.price) : '–'), line('Fee', fee ? usd.format(fee) : 'None'), line(inflow ? 'Est. proceeds' : 'Est. cost', usd.format(inflow ? Math.max(0, gross - fee) : gross + fee), 'total'));
+  $('#o-px-row').hidden = !pending; $('#o-px-label').textContent = ot === 'limit' ? 'Limit price' : 'Stop price';
+  $('#o-price-f').hidden = ot === 'trailing'; $('#o-limit-f').hidden = ot !== 'stop_limit'; $('#o-trail-f').hidden = ot !== 'trailing';
+  $('#qty-label').textContent = k === 'option' ? 'Contracts (100 shares each)' : k === 'crypto' ? 'Amount (units)' : 'Shares';
+  const qi = $('#qty'); qi.step = k === 'crypto' ? 'any' : '1'; qi.min = k === 'crypto' ? '0' : '1'; qi.inputMode = k === 'crypto' ? 'decimal' : 'numeric';
+  $$('#side button').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.side === side)); b.hidden = (b.dataset.side === 'short' || b.dataset.side === 'cover') && ((c && !c.allow_shorts) || k === 'crypto'); });
+  $('#o-exits').hidden = !(side === 'buy' || side === 'short') || !(ot === 'market' || ot === 'limit');
+  const unit = pending ? (ot === 'stop_limit' ? Number($('#o-limit').value) || px : px > 0 ? px : q ? q.price : 0) : q ? q.price : 0;
+  const gross = unit && !pq.err ? pq.qty * unit : 0; const inflow = side === 'sell' || side === 'short';
+  const line = (k2, v, cls) => h('div', { class: cls || null }, h('dt', null, k2), h('dd', { class: 'num' }, v));
+  fillEl($('#lines'),
+    line(k === 'crypto' || S.clock?.is_open ? 'Market price' : 'Last close', q ? pnum(q.price) + (k === 'option' ? ' /share' : '') : '–'),
+    k === 'option' && q ? line('Per contract', usd.format(q.price * 100)) : null,
+    line('Fee', fee ? usd.format(fee) : 'None'), line(inflow ? 'Est. proceeds' : 'Est. cost', usd.format(inflow ? Math.max(0, gross - fee) : gross + fee), 'total'));
   const pos = S.positions.find(x => x.symbol === sym); const held = +(pos?.qty || 0);
-  $('#pos-line').textContent = !p ? '' : held > 0 ? `Position: ${intf.format(held)} shares · avg ${pnum(pos.avg_price)}` : held < 0 ? `Position: short ${intf.format(-held)} · avg ${pnum(pos.avg_price)}` : `Buying power ${usd.format(summary(p, S.positions).bp)}`;
+  $('#pos-line').textContent = !p ? '' : held > 0 ? `Position: ${qtyText(sym, held)}${k === 'stock' ? ' shares' : ''} · avg ${pnum(pos.avg_price)}` : held < 0 ? `Position: short ${qtyText(sym, -held)} · avg ${pnum(pos.avg_price)}` : `Buying power ${usd.format(summary(p, S.positions).bp)}`;
   const msg = $('#ticket-msg'), btn = $('#ticket-submit');
   const verb = { buy: 'Buy', sell: 'Sell', short: 'Short', cover: 'Cover' }[side];
   if (c && !p && status(c) !== 'ended') { btn.dataset.mode = 'join'; btn.className = 'btn btn-block btn-gold'; btn.textContent = 'Join ' + c.name; btn.disabled = false; msg.className = 'ticket-msg'; msg.textContent = 'Join this contest to place orders.'; return; }
-  const chk = pending ? pendingCheck(sym, side, n, px) : orderCheck(sym, side, n);
+  let chk = pending ? pendingCheck(sym, side, pq) : orderCheck(sym, side, pq);
+  if (chk.ok && !pending) { const ex = exitCheck(side, q?.price); if (!ex.ok) chk = ex; }
   btn.dataset.mode = 'order';
   btn.className = 'btn btn-block ' + (inflow ? 'btn-sell' : 'btn-buy');
-  const label = pending ? `${ot === 'limit' ? 'Limit' : 'Stop'} ${verb.toLowerCase()}` : verb;
-  btn.textContent = submitting ? 'Placing order…' : Number.isInteger(n) && n > 0 ? `${label} ${intf.format(n)} ${sym}` : label;
+  const label = pending ? `${OTYPE[ot]} ${verb.toLowerCase()}` : verb;
+  const amount = pq.err ? '' : k === 'option' ? `${intf.format(pq.n)} ${unitWord(sym, pq.n)}` : k === 'crypto' ? qtyText(sym, pq.n) : intf.format(pq.n);
+  btn.textContent = submitting ? 'Placing order…' : amount ? `${label} ${amount} ${k === 'option' ? '' : sym}`.trim() : label;
   btn.disabled = !chk.ok || submitting;
   msg.className = 'ticket-msg' + (chk.ok ? '' : ' err');
-  if (!submitting) msg.textContent = chk.ok ? (pending ? chk.msg : 'Market order · fills at the live price.') : chk.msg;
+  if (!submitting) msg.textContent = chk.ok ? (pending ? chk.msg : (k === 'option' ? 'Market order · buys at the ask, sells at the bid (indicative, delayed prices).' : 'Market order · fills at the live price.') + (exitsWanted() ? ' Your exits start right after it fills.' : '')) : chk.msg;
+  EXT.ticketExtra?.();
 }
 $('#side').addEventListener('click', e => { const b = e.target.closest('button[data-side]'); if (!b) return; S.side = b.dataset.side; renderTicket(); });
-$('#qty').addEventListener('input', renderTicket);
-$('#o-price').addEventListener('input', renderTicket);
-$('#otype').addEventListener('click', e => {
-  const b = e.target.closest('button[data-t]'); if (!b) return;
-  S.otype = b.dataset.t;
-  const q = qv(S.sym); if (S.otype !== 'market' && q && !(+$('#o-price').value > 0)) $('#o-price').value = q.price < 1 ? q.price.toFixed(4) : q.price.toFixed(2);
+['#qty', '#o-price', '#o-limit', '#o-trail', '#o-tp', '#o-sl'].forEach(id => $(id).addEventListener('input', renderTicket));
+$('#o-exits').addEventListener('toggle', renderTicket);
+function setOtype(t) {
+  S.otype = t;
+  const q = qv(S.sym); const fmt = v => v < 1 ? v.toFixed(4) : v.toFixed(2);
+  if (t !== 'market' && t !== 'trailing' && q && !(+$('#o-price').value > 0)) $('#o-price').value = fmt(q.price);
+  if (t === 'stop_limit' && q && !(+$('#o-limit').value > 0)) $('#o-limit').value = fmt(q.price);
+  if (t === 'trailing' && !(+$('#o-trail').value > 0)) $('#o-trail').value = S.trail;
   renderTicket();
-});
+}
+$('#otype').addEventListener('click', e => { const b = e.target.closest('button[data-t]'); if (b) setOtype(b.dataset.t); });
 $('#qty-max').addEventListener('click', () => { $('#qty').value = maxQty(S.sym, S.side); renderTicket(); });
 $('#ticket').addEventListener('submit', async e => {
   e.preventDefault();
   const btn = $('#ticket-submit');
   if (btn.dataset.mode === 'join') { const c = activeContest(); if (c) await join(c, btn, true); return; }
-  const sym = S.sym, side = S.side, n = Number($('#qty').value);
-  const msg = $('#ticket-msg');
+  const sym = S.sym, side = S.side, pq = parseQty(sym, $('#qty').value), lbl = symLabel(sym);
+  const msg = $('#ticket-msg'); const note = $('#o-note').value.trim() || null;
+  const exits = exitsWanted() ? exitPrices() : null;
+  const done = async () => { $('#o-note').value = ''; if (exits) { $('#o-tp').value = ''; $('#o-sl').value = ''; $('#o-exits').open = false; } await loadActivePortfolio(); renderToolbar(); };
   if (S.otype !== 'market') {
-    const px = Number($('#o-price').value);
-    if (!pendingCheck(sym, side, n, px).ok) { renderTicket(); return; }
+    if (!pendingCheck(sym, side, pq).ok) { renderTicket(); return; }
+    const ot = S.otype, px = Number($('#o-price').value), trail = Number($('#o-trail').value);
     submitting = true; renderTicket();
-    const { error } = await sb.rpc('mc_place_order', { p_portfolio: myPortfolio().id, p_symbol: sym, p_side: side, p_type: S.otype, p_qty: n, p_price: px, p_tif: $('#o-tif').value });
+    if (ot === 'trailing') S.trail = trail;
+    const { error } = await sb.rpc('mc_place_order', { p_portfolio: myPortfolio().id, p_symbol: sym, p_side: side, p_type: ot, p_qty: pq.qty, p_price: ot === 'trailing' ? null : px, p_tif: $('#o-tif').value,
+      p_limit: ot === 'stop_limit' ? Number($('#o-limit').value) : null, p_trail_pct: ot === 'trailing' ? trail : null, p_take_profit: exits?.tp ?? null, p_stop_loss: exits?.sl ?? null, p_note: note });
     submitting = false;
     if (error) { renderTicket(); msg.className = 'ticket-msg err'; msg.textContent = error.message; return; }
-    toast(`${S.otype === 'limit' ? 'Limit' : 'Stop'} order placed: ${side} ${intf.format(n)} ${sym} at ${pfmt(px)}.`);
-    S.dock = 'orders'; store.set('tp.dock', 'orders');
-    await loadActivePortfolio(); renderToolbar();
+    toast(`${OTYPE[ot]} order placed: ${side} ${qtyText(sym, pq.qty)} ${lbl}${ot === 'trailing' ? ` with a ${trail}% trail` : ` at ${pfmt(px)}`}.`);
+    setDock('orders');
+    await done();
     return;
   }
-  if (!orderCheck(sym, side, n).ok) { renderTicket(); return; }
+  if (!orderCheck(sym, side, pq).ok) { renderTicket(); return; }
   const p = myPortfolio(); submitting = true; renderTicket();
   try {
     const { data: { session } } = await sb.auth.getSession();
-    const r = await fetch(`${FN}/mc-place-order`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || '') }, body: JSON.stringify({ portfolio_id: p.id, symbol: sym, side, qty: n }) });
+    const r = await fetch(`${FN}/mc-place-order`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || '') }, body: JSON.stringify({ portfolio_id: p.id, symbol: sym, side, qty: pq.qty, note }) });
     const body = await r.json().catch(() => ({}));
     submitting = false;
     if (!r.ok) { renderTicket(); msg.className = 'ticket-msg err'; msg.textContent = body.error || 'The order didn’t go through. Try again.'; return; }
     const f = body.fill;
-    toast(`${verbs[f.side]} ${intf.format(f.qty)} ${f.symbol} at ${pfmt(f.price)}.`);
-    await loadActivePortfolio(); loadBoard(); loadContests();
+    toast(`${verbs[f.side]} ${qtyText(f.symbol, f.qty)} ${symLabel(f.symbol)} at ${pfmt(f.price)}.`);
+    if (exits) {
+      const { error } = await sb.rpc('mc_place_exits', { p_portfolio: p.id, p_symbol: sym, p_take_profit: exits.tp, p_stop_loss: exits.sl });
+      if (error) toast('Filled, but the exits weren’t placed: ' + error.message); else setDock('orders');
+    }
+    await done(); loadBoard(); loadContests();
   } catch {
     submitting = false; renderTicket(); msg.className = 'ticket-msg err'; msg.textContent = 'Couldn’t reach the order desk. Check your connection, then check Activity before trying again.';
   }
@@ -754,7 +854,7 @@ search.addEventListener('keydown', e => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const sym = searchList[searchSel]?.symbol || search.value.trim().toUpperCase();
-    if (/^[A-Z][A-Z0-9.]{0,9}$/.test(sym)) pick(sym);
+    if (SYM_RE.test(sym)) pick(sym);
   } else if (e.key === 'Escape') { showResults([]); search.blur(); }
 });
 search.addEventListener('blur', () => setTimeout(() => showResults([]), 150));
@@ -762,6 +862,9 @@ document.addEventListener('keydown', e => { if (e.key === '/' && document.active
 
 /* ---------- Portfolio ---------- */
 let pChart = null;
+const panelChart = (el, extra = {}) => { const b = chartBase(); return LWC.createChart(el, { ...b, layout: { ...b.layout, background: { type: 'solid', color: cssv('--panel') } }, grid: { vertLines: { visible: false }, horzLines: b.grid.horzLines },
+  timeScale: { ...b.timeScale, fixLeftEdge: true, fixRightEdge: true }, localization: { priceFormatter: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%' }, handleScroll: false, handleScale: false, ...extra }); };
+
 function renderPortfolio() {
   const box = $('#pf-content'); const c = activeContest();
   if (!S.loaded.contests || !S.loaded.mine) { box.replaceChildren(skeleton(5)); return; }
@@ -777,7 +880,7 @@ function renderPortfolio() {
     fig('Cash', usd.format(s.cash)), fig('Buying power', usd.format(s.bp)), fig('Invested', usd.format(s.mv)));
   const hist = perfHistory(p, s);
   const chartEl = h('div', { class: 'pchart' });
-  const perf = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Performance'), h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:#D4A73F' }), 'You'), h('span', null, h('i', { style: 'background:#7C9DE0' }), 'S&P 500 (SPY)'))),
+  const perf = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Performance'), h('div', { class: 'legend' }, h('span', null, h('i', { style: 'background:var(--gold)' }), 'You'), h('span', null, h('i', { style: 'background:var(--blue)' }), 'S&P 500 (SPY)'))),
     hist ? chartEl : h('div', { class: 'empty-row', style: 'padding:30px 16px' }, 'Your chart starts after the next market close.'));
   const rows = holdingRows();
   const hold = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Positions'), h('span', { class: 't3' }, rows.length ? rows.length + ' open' : '')), rows.length ? positionsTable(rows, true) : h('div', { class: 'empty-row' }, 'No open positions yet. Search for a stock to place your first trade.'));
@@ -791,10 +894,10 @@ function renderPortfolio() {
   const ords = S.orders.length ? h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Orders'), h('span', { class: 't3' }, openN ? openN + ' open' : 'None open')), ordersTable(true)) : null;
   const act = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Activity'), h('span', { class: 't3' }, S.trades.length ? S.trades.length + (S.trades.length === 200 ? '+' : '') + ' trades' : '')), S.trades.length || S.adjs.length ? activityTable(true) : h('div', { class: 'empty-row' }, 'Your trades will show up here.'));
   if (pChart) { pChart.remove(); pChart = null; }
-  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, hold, ords, pearn, pnews, act));
+  const extra = EXT.pfExtra ? EXT.pfExtra(p, s, hist) : null;
+  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, figs, perf, extra?.afterPerf || null, hold, extra?.afterHold || null, ords, pearn, pnews, act, extra?.end || null));
   if (hist && LWC) {
-    pChart = LWC.createChart(chartEl, { autoSize: true, layout: { background: { type: 'solid', color: '#101826' }, textColor: '#8B98AC', fontSize: 11 }, grid: { vertLines: { visible: false }, horzLines: { color: '#162133' } },
-      rightPriceScale: { borderColor: '#1E2A3C' }, timeScale: { borderColor: '#1E2A3C', fixLeftEdge: true, fixRightEdge: true }, localization: { priceFormatter: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%' }, handleScroll: false, handleScale: false });
+    pChart = panelChart(chartEl);
     const you = pChart.addAreaSeries({ lineColor: '#D4A73F', topColor: 'rgba(212,167,63,.2)', bottomColor: 'rgba(212,167,63,0)', lineWidth: 2, title: 'You' });
     you.setData(hist.labels.map((d, i) => ({ time: d, value: hist.you[i] * 100 })));
     if (hist.bench) { const b = pChart.addLineSeries({ color: '#7C9DE0', lineWidth: 2, lineStyle: 2, title: 'SPY' }); b.setData(hist.labels.map((d, i) => ({ time: d, value: hist.bench[i] * 100 }))); }
@@ -889,7 +992,8 @@ function renderLeaderboard() {
         })))));
   }
   const hist = rows.length ? historyCard(c, rows) : null;
-  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, banner, hostCard(c), table, hist));
+  const extra = EXT.lbExtra ? EXT.lbExtra(c, rows) : null;
+  box.replaceChildren(h('div', { class: 'page', style: 'padding:0;max-width:none' }, head, banner, extra?.top || null, hostCard(c), table, extra?.mid || null, hist, extra?.end || null));
 }
 
 /* ---------- Contests ---------- */
@@ -938,6 +1042,7 @@ $('#host-form').addEventListener('submit', async e => {
   const opt = id => $(id).value === '' ? null : +$(id).value;
   const btn = $('#h-submit'); btn.disabled = true;
   const { data, error } = await sb.from('mc_contests').insert({ name, description: $('#h-desc').value.trim(), host_id: S.user.id, starting_cash: +$('#h-cash').value, fee: +$('#h-fee').value, allow_shorts: $('#h-shorts').checked, starts_on: start, ends_on: end,
+    allow_options: $('#h-options').checked, allow_crypto: $('#h-crypto').checked, teams_enabled: $('#h-teams').checked, chat_enabled: $('#h-chat').checked,
     visibility: $('#h-vis').value, max_position_pct: opt('#h-maxpos'), min_price: opt('#h-minprice'), max_trades_per_day: opt('#h-maxtrades'), allowed_symbols: syms.length ? syms : null }).select().single();
   btn.disabled = false;
   if (error) { msg.textContent = 'Couldn’t create the contest: ' + error.message; return; }
@@ -1016,82 +1121,21 @@ function renderLogin() {
   $('#login-quotes').replaceChildren(...INDEXES.map(([s, l]) => wlRow(s, l, null)));
 }
 
-/* ---------- Chart overlays: drawn lines, alerts, open orders ---------- */
-let marks = [], drawing = false;
+/* ---------- Chart overlays: alerts and open orders (drawings and indicators: chart.js) ---------- */
+let marks = [];
 function drawMarks() {
   if (!chart) return;
   for (const [s, l] of marks) { try { s.removePriceLine(l); } catch {} }
   marks = [];
   const add = (price, color, title, style = 2) => { if (!(+price > 0)) return; for (const s of [cSeries, lSeries]) marks.push([s, s.createPriceLine({ price: +price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })]); };
-  (S.lines[S.sym] || []).forEach(p => add(p, '#7C9DE0', '', 0));
-  S.alerts.filter(a => a.symbol === S.sym).forEach(a => add(a.price, '#D4A73F', 'Alert'));
-  S.orders.filter(o => o.status === 'open' && o.symbol === S.sym).forEach(o => add(o.limit_price ?? o.stop_price, o.side === 'buy' || o.side === 'cover' ? '#22B07D' : '#F0525A', `${o.type === 'limit' ? 'Limit' : 'Stop'} ${o.side} ${o.qty}`));
+  S.alerts.filter(a => a.symbol === S.sym).forEach(a => add(a.price, cssv('--gold'), 'Alert'));
+  S.orders.filter(o => (o.status === 'open' || o.status === 'held') && o.symbol === S.sym).forEach(o => {
+    const color = o.side === 'buy' || o.side === 'cover' ? cssv('--up') : cssv('--down');
+    const px = o.type === 'trailing' && o.high_water ? (o.side === 'sell' ? o.high_water * (1 - o.trail_pct / 100) : o.high_water * (1 + o.trail_pct / 100)) : (o.stop_price ?? o.limit_price);
+    add(px, color, `${orderTypeText(o)} ${o.side}${o.status === 'held' ? ' (waiting)' : ''}`);
+  });
+  xc('marks');
 }
-function setDrawing(on) { drawing = on; $('#draw-btn').setAttribute('aria-pressed', String(on)); $('#draw-hint').hidden = !on; $('#chart').classList.toggle('drawing', on); }
-$('#draw-btn').addEventListener('click', () => setDrawing(!drawing));
-$('#clear-btn').addEventListener('click', () => { delete S.lines[S.sym]; store.set('tp.lines', JSON.stringify(S.lines)); drawMarks(); renderToolbar(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawing) setDrawing(false); });
-
-/* ---------- Indicators ---------- */
-const INDS = [['sma20', 'SMA 20', '#E3B341'], ['sma50', 'SMA 50', '#7C9DE0'], ['ema20', 'EMA 20', '#C084FC'], ['bb', 'Bollinger Bands (20, 2)', '#5B8DEF'], ['vwap', 'VWAP', '#F59E0B'], ['rsi', 'RSI 14', '#D4A73F']];
-const indSeries = {}; let rsiChart = null, rsiSeries = null;
-function sma(v, n) { const out = []; let sum = 0; for (let i = 0; i < v.length; i++) { sum += v[i]; if (i >= n) sum -= v[i - n]; out.push(i >= n - 1 ? sum / n : null); } return out; }
-function ema(v, n) { const k = 2 / (n + 1); const out = []; let e = null; for (let i = 0; i < v.length; i++) { if (i === n - 1) e = v.slice(0, n).reduce((a, b) => a + b, 0) / n; else if (i >= n) e = v[i] * k + e * (1 - k); out.push(i >= n - 1 ? e : null); } return out; }
-function rsiCalc(v, n = 14) {
-  const out = new Array(v.length).fill(null); let g = 0, l = 0;
-  for (let i = 1; i < v.length; i++) {
-    const d = v[i] - v[i - 1], up = Math.max(d, 0), dn = Math.max(-d, 0);
-    if (i <= n) { g += up; l += dn; if (i === n) { g /= n; l /= n; out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); } }
-    else { g = (g * (n - 1) + up) / n; l = (l * (n - 1) + dn) / n; out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); }
-  }
-  return out;
-}
-function bands(v, n = 20, k = 2) {
-  const m = sma(v, n);
-  const sd = v.map((_, i) => m[i] == null ? null : Math.sqrt(v.slice(i - n + 1, i + 1).reduce((a, x) => a + (x - m[i]) ** 2, 0) / n));
-  return { mid: m, up: m.map((x, i) => x == null ? null : x + k * sd[i]), lo: m.map((x, i) => x == null ? null : x - k * sd[i]) };
-}
-function vwapCalc(bars) {
-  let pv = 0, vol = 0, day = null;
-  return bars.map(b => { const d = new Date(b.time * 1000).toISOString().slice(0, 10); if (d !== day) { day = d; pv = 0; vol = 0; } pv += (b.high + b.low + b.close) / 3 * (b.volume || 0); vol += b.volume || 0; return vol ? pv / vol : null; });
-}
-function drawIndicators() {
-  if (!chart) return;
-  const bars = S.bars || []; const closes = bars.map(b => b.close);
-  const want = id => S.ind.has(id) && bars.length > 1 && !(id === 'vwap' && !INTRADAY[S.range]);
-  const line = (key, color, values, style = 0) => {
-    let s = indSeries[key];
-    if (!s) s = indSeries[key] = chart.addLineSeries({ color, lineWidth: 1.5, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-    s.setData(bars.map((b, i) => values[i] == null ? { time: b.time } : { time: b.time, value: values[i] }));
-  };
-  const drop = (...keys) => keys.forEach(k => { if (indSeries[k]) { chart.removeSeries(indSeries[k]); delete indSeries[k]; } });
-  want('sma20') ? line('sma20', '#E3B341', sma(closes, 20)) : drop('sma20');
-  want('sma50') ? line('sma50', '#7C9DE0', sma(closes, 50)) : drop('sma50');
-  want('ema20') ? line('ema20', '#C084FC', ema(closes, 20)) : drop('ema20');
-  if (want('bb')) { const b = bands(closes); line('bbu', '#5B8DEF', b.up, 2); line('bbm', '#5B8DEF', b.mid); line('bbl', '#5B8DEF', b.lo, 2); } else drop('bbu', 'bbm', 'bbl');
-  want('vwap') ? line('vwap', '#F59E0B', vwapCalc(bars)) : drop('vwap');
-  // RSI in its own pane under the chart, kept in step with the main chart's scrolling.
-  const on = want('rsi') && bars.length > 15;
-  $('#rsi-box').hidden = !on;
-  if (!on) { if (rsiChart) { rsiChart.remove(); rsiChart = null; rsiSeries = null; } return; }
-  if (!rsiChart) {
-    rsiChart = LWC.createChart($('#rsi'), { autoSize: true, layout: { background: { type: 'solid', color: '#0B111C' }, textColor: '#8B98AC', fontSize: 10, attributionLogo: false },
-      grid: { vertLines: { color: '#141E2D' }, horzLines: { color: '#141E2D' } }, rightPriceScale: { borderColor: '#1E2A3C', scaleMargins: { top: 0.1, bottom: 0.1 }, minimumWidth: 72 },
-      timeScale: { visible: false }, handleScroll: false, handleScale: false, crosshair: { horzLine: { visible: false, labelVisible: false }, vertLine: { color: '#55647A', labelVisible: false } } });
-    rsiSeries = rsiChart.addLineSeries({ color: '#D4A73F', lineWidth: 1.5, priceLineVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
-    for (const v of [70, 30]) rsiSeries.createPriceLine({ price: v, color: '#55647A', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '' });
-  }
-  const vals = rsiCalc(closes);
-  rsiSeries.setData(bars.map((b, i) => vals[i] == null ? { time: b.time } : { time: b.time, value: vals[i] }));
-  const r = chart.timeScale().getVisibleLogicalRange(); if (r) rsiChart.timeScale().setVisibleLogicalRange(r);
-}
-function renderIndMenu() {
-  $('#ind-menu').replaceChildren(...INDS.map(([id, label, color]) => h('label', { class: 'dd-it' },
-    h('input', { type: 'checkbox', checked: S.ind.has(id), onchange: e => { e.target.checked ? S.ind.add(id) : S.ind.delete(id); store.set('tp.ind', [...S.ind].join(',')); drawIndicators(); renderToolbar(); } }),
-    h('i', { style: 'background:' + color }), label, id === 'vwap' ? h('span', { class: 't3' }, ' 1D, 5D, 1M') : null)));
-}
-$('#ind-btn').addEventListener('click', e => { e.stopPropagation(); const m = $('#ind-menu'); m.hidden = !m.hidden; $('#ind-btn').setAttribute('aria-expanded', String(!m.hidden)); if (!m.hidden) renderIndMenu(); });
-$('#ind-menu').addEventListener('click', e => e.stopPropagation());
 
 /* ---------- Stock profile (52-week range, returns) ---------- */
 const profLoading = new Set();
@@ -1111,18 +1155,25 @@ function orderStatus(o) {
   if (o.status === 'rejected') return 'Not filled';
   return cap1(o.status);
 }
+const OTYPE = { limit: 'Limit', stop: 'Stop', stop_limit: 'Stop-limit', trailing: 'Trailing stop' };
+const orderTypeText = o => OTYPE[o.type] || cap1(o.type);
+function orderPriceText(o) {
+  if (o.type === 'trailing') { const hw = +o.high_water, p = +o.trail_pct / 100; return (+o.trail_pct) + '% trail' + (hw ? ' · stop ' + pnum(o.side === 'sell' ? hw * (1 - p) : hw * (1 + p)) : ''); }
+  if (o.type === 'stop_limit') return 'Stop ' + pnum(o.stop_price) + ' · limit ' + pnum(o.limit_price);
+  return pnum(o.limit_price ?? o.stop_price);
+}
 function ordersTable(full) {
-  const open = S.orders.filter(o => o.status === 'open'); const done = S.orders.filter(o => o.status !== 'open').slice(0, full ? 50 : 20);
+  const open = S.orders.filter(o => o.status === 'open' || o.status === 'held'); const done = S.orders.filter(o => o.status !== 'open' && o.status !== 'held').slice(0, full ? 50 : 20);
   const row = o => h('tr', { class: 'link', onclick: () => selectSymbol(o.symbol) },
     h('td', { class: 'num t2 hide-sm' }, fmtDT(o.created_at)),
-    h('td', null, h('span', { class: o.side === 'buy' || o.side === 'cover' ? 'up' : 'down' }, cap1(o.side)), ' ', h('span', { class: 'sym' }, o.symbol),
-      h('span', { class: 'co' }, (o.type === 'limit' ? 'Limit' : 'Stop') + ' · ' + (o.tif === 'gtc' ? 'until canceled' : 'today only'))),
-    h('td', { class: 'r num' }, intf.format(+o.qty)),
-    h('td', { class: 'r num' }, pnum(o.limit_price ?? o.stop_price)),
-    h('td', { class: 'r', style: 'white-space:normal' }, o.status === 'open'
+    h('td', null, h('span', { class: o.side === 'buy' || o.side === 'cover' ? 'up' : 'down' }, cap1(o.side)), ' ', symTag(o.symbol),
+      h('span', { class: 'co' }, orderTypeText(o) + ' · ' + (o.tif === 'gtc' ? 'until canceled' : 'today only') + (o.status === 'held' ? ' · waits for the entry to fill' : o.oco_group ? ' · one cancels the other' : ''))),
+    h('td', { class: 'r num' }, qtyText(o.symbol, +o.qty)),
+    h('td', { class: 'r num' }, orderPriceText(o)),
+    h('td', { class: 'r', style: 'white-space:normal' }, o.status === 'open' || o.status === 'held'
       ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: e => { e.stopPropagation(); cancelOrder(o, e.currentTarget); } }, 'Cancel')
       : h('span', { class: 'ost ' + o.status, title: o.reason || '' }, orderStatus(o), o.status === 'rejected' && o.reason ? h('span', { class: 'co' }, o.reason) : null)));
-  const head = h('thead', null, h('tr', null, h('th', { class: 'hide-sm' }, 'Placed'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Status')));
+  const head = h('thead', null, h('tr', null, h('th', { class: 'hide-sm' }, 'Placed'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Status')));
   return h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, head, h('tbody', null,
     open.length ? null : h('tr', null, h('td', { colspan: 5, class: 't3' }, 'No open orders.')), open.map(row),
     done.length ? h('tr', { class: 'grp-row' }, h('td', { colspan: 5 }, 'Recent')) : null, done.map(row))));
@@ -1131,7 +1182,7 @@ async function cancelOrder(o, btn) {
   btn.disabled = true;
   const { error } = await sb.rpc('mc_cancel_order', { p_order: o.id });
   if (error) { toast(error.message); btn.disabled = false; }
-  else toast(`Canceled your ${o.type} order for ${o.symbol}.`);
+  else toast(`Canceled your ${orderTypeText(o).toLowerCase()} order for ${symLabel(o.symbol)}.`);
   await loadActivePortfolio(); renderToolbar();
 }
 
@@ -1266,6 +1317,8 @@ function contestFacts(c, players) {
     h('div', null, h('dt', null, 'Starting cash'), h('dd', null, usd0.format(c.starting_cash))),
     h('div', null, h('dt', null, 'Trade fee'), h('dd', null, +c.fee ? usd.format(c.fee) : 'None')),
     h('div', null, h('dt', null, 'Short selling'), h('dd', null, c.allow_shorts ? 'Allowed' : 'Off')),
+    h('div', null, h('dt', null, 'Options · crypto'), h('dd', null, (c.allow_options === false ? 'Off' : 'On') + ' · ' + (c.allow_crypto === false ? 'Off' : 'On'))),
+    c.teams_enabled ? h('div', null, h('dt', null, 'Teams'), h('dd', null, 'On')) : null,
     rules.length ? h('div', { class: 'wide' }, h('dt', null, 'Rules'), h('dd', null, rules.join(' · '))) : null);
 }
 async function openJoin(raw) {
@@ -1338,8 +1391,7 @@ function historyCard(c, rows) {
   lbHistEl = h('section', { class: 'card' }, h('div', { class: 'sec-h' }, h('h2', null, 'Return over time'), legend),
     days.length < 2 ? h('div', { class: 'empty-row', style: 'padding:24px 16px' }, 'The chart fills in after each market close.') : el);
   if (days.length >= 2 && LWC) {
-    lbChart = LWC.createChart(el, { autoSize: true, layout: { background: { type: 'solid', color: '#101826' }, textColor: '#8B98AC', fontSize: 11 }, grid: { vertLines: { visible: false }, horzLines: { color: '#162133' } },
-      rightPriceScale: { borderColor: '#1E2A3C' }, timeScale: { borderColor: '#1E2A3C', fixLeftEdge: true, fixRightEdge: true }, localization: { priceFormatter: v => (v > 0 ? '+' : '') + v.toFixed(2) + '%' }, handleScroll: false, handleScale: false });
+    lbChart = panelChart(el);
     top.forEach((r, i) => {
       const pts = new Map(histRows.filter(x => x.portfolio_id === r.portfolio_id).map(x => [x.day, +x.equity]));
       if (days.includes(today) && status(c) === 'live') pts.set(today, +r.equity);
@@ -1368,17 +1420,17 @@ async function openPlayer(c, r) {
     h('div', null, h('div', { class: 'k t3' }, 'Return'), h('div', { class: 'v num ' + tone(ret) }, fmtPct(ret))),
     h('div', null, h('div', { class: 'k t3' }, 'Positions'), h('div', { class: 'v num' }, positions.length)))];
   kids.push(h('div', { class: 'sec-h' }, h('h2', null, 'Positions')), positions.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Avg cost'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Value'))),
+    h('thead', null, h('tr', null, h('th', null, 'Symbol'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Avg cost'), h('th', { class: 'r' }, 'Price'), h('th', { class: 'r' }, 'Value'))),
     h('tbody', null, positions.sort((a, b) => Math.abs(b.qty * (qv(b.symbol)?.price || b.avg_price)) - Math.abs(a.qty * (qv(a.symbol)?.price || a.avg_price))).map(x => {
       const px = qv(x.symbol)?.price ?? +x.avg_price;
-      return h('tr', { class: 'link', onclick: () => { dlg.close(); selectSymbol(x.symbol); } }, h('td', null, h('span', { class: 'sym' }, x.symbol), +x.qty < 0 ? h('span', { class: 'tag short' }, 'Short') : null),
-        h('td', { class: 'r num' }, intf.format(+x.qty)), h('td', { class: 'r num t2' }, pnum(+x.avg_price)), h('td', { class: 'r num' }, pnum(px)), h('td', { class: 'r num' }, usd.format(+x.qty * px)));
+      return h('tr', { class: 'link', onclick: () => { dlg.close(); selectSymbol(x.symbol); } }, h('td', null, symTag(x.symbol), +x.qty < 0 ? h('span', { class: 'tag short' }, 'Short') : null),
+        h('td', { class: 'r num' }, qtyText(x.symbol, Math.abs(+x.qty))), h('td', { class: 'r num t2' }, pnum(+x.avg_price)), h('td', { class: 'r num' }, pnum(px)), h('td', { class: 'r num' }, usd.format(+x.qty * px)));
     })))) : h('div', { class: 'empty-row' }, 'All cash.'));
   if (tr.data) kids.push(h('div', { class: 'sec-h' }, h('h2', null, 'Trades'), h('span', { class: 't3' }, isHost && !isMe ? 'Visible to you as host' : '')),
     tr.data.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-      h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Shares'), h('th', { class: 'r' }, 'Price'))),
-      h('tbody', null, tr.data.map(t => h('tr', null, h('td', { class: 'num t2' }, fmtDT(t.created_at)), h('td', null, h('span', { class: t.side === 'buy' || t.side === 'cover' ? 'up' : 'down' }, verbs[t.side]), ' ', h('span', { class: 'sym' }, t.symbol)),
-        h('td', { class: 'r num' }, intf.format(+t.qty)), h('td', { class: 'r num' }, pnum(+t.price))))))) : h('div', { class: 'empty-row' }, 'No trades yet.'));
+      h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Order'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Price'))),
+      h('tbody', null, tr.data.map(t => h('tr', null, h('td', { class: 'num t2' }, fmtDT(t.created_at)), h('td', null, h('span', { class: t.side === 'buy' || t.side === 'cover' ? 'up' : 'down' }, verbs[t.side]), ' ', symTag(t.symbol), t.note ? h('span', { class: 'co' }, '“' + t.note + '”') : null),
+        h('td', { class: 'r num' }, qtyText(t.symbol, +t.qty)), h('td', { class: 'r num' }, pnum(+t.price))))))) : h('div', { class: 'empty-row' }, 'No trades yet.'));
   if (isHost && !isMe && !c.is_official) kids.push(h('div', { class: 'pad actions' }, confirmBtn('Remove from contest', 'Click again to remove (deletes their portfolio)', async () => {
     const { error } = await sb.rpc('mc_remove_player', { p_contest: c.id, p_user: r.user_id });
     if (error) { toast(error.message); return; }
@@ -1657,7 +1709,9 @@ $('#gl-q').addEventListener('input', () => { S.termFocus = ''; renderGlossary.la
 $('#set-new-alert').addEventListener('click', () => openAlerts());
 function renderSettings() {
   $$('#set-tabs button').forEach(b => b.setAttribute('aria-current', String(b.dataset.tab === S.setTab)));
-  ['account', 'notifications', 'terms'].forEach(t => $('#set-' + t).hidden = t !== S.setTab);
+  setTabs().forEach(t => { const el = $('#set-' + t); if (el) el.hidden = t !== S.setTab; });
+  if (EXT.setTabs[S.setTab]) EXT.setTabs[S.setTab]($('#set-' + S.setTab));
+  if (S.setTab === 'notifications') EXT.setTabs._notifications?.($('#set-push'));
   if (S.setTab === 'account') {
     const nm = $('#n-name'); if (document.activeElement !== nm && !nm.dataset.touched) nm.value = S.profile?.display_name || '';
     const rows = $('#set-signin');
@@ -1683,7 +1737,7 @@ function renderSettings() {
       h('span', null, h('b', { class: 'sym' }, a.symbol), ' ' + (a.direction === 'above' ? 'at or above ' : 'at or below '), h('span', { class: 'num' }, pfmt(a.price))),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async e => { const btn = e.currentTarget; btn.disabled = true; const { error } = await sb.from('mc_alerts').delete().eq('id', a.id); if (error) { toast(error.message); btn.disabled = false; return; } S.alerts = S.alerts.filter(x => x.id !== a.id); render(); } }, 'Delete'))))
       : h('div', { class: 'empty-row' }, 'No active price alerts. Use the bell next to a stock’s name on the Trade page, or “New alert” here.'));
-  } else renderGlossary();
+  } else if (S.setTab === 'terms') renderGlossary();
 }
 function renderGlossary() {
   // A link to a specific term clears any search or category that would hide it.
@@ -1708,22 +1762,27 @@ function renderGlossary() {
 }
 
 /* ---------- Routing & render ---------- */
-const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'contests', 'settings'];
+const VIEWS = ['markets', 'trade', 'portfolio', 'leaderboard', 'research', 'contests', 'learn', 'settings'];
+const setTabs = () => $$('#set-tabs button').map(b => b.dataset.tab);
 function go(v) { if (location.hash !== '#' + v) location.hash = v; else show(v); }
 function show(v) {
   const prev = S.view;
   const [base, sub, term] = String(v || '').split('/');
-  if (base === 'settings') { S.setTab = ['account', 'notifications', 'terms'].includes(sub) ? sub : 'account'; S.termFocus = term || ''; }
+  if (base === 'settings') { S.setTab = setTabs().includes(sub) ? sub : 'account'; S.termFocus = term || ''; }
   S.view = VIEWS.includes(base) ? base : 'markets';
+  S.sub = base === 'settings' ? '' : sub || ''; S.sub2 = base === 'settings' ? '' : term || '';
+  let linked = null;
+  if (S.view === 'trade' && sub) { const sym = decodeURIComponent(sub).toUpperCase(); S.sub = ''; if (SYM_RE.test(sym) && sym !== S.sym) linked = sym; }
   VIEWS.forEach(x => $('#v-' + x).hidden = x !== S.view);
   if (S.view !== 'portfolio' && pChart) { pChart.remove(); pChart = null; }
   if (S.view !== 'leaderboard') { if (lbChart) lbChart.remove(); lbChart = null; lbHistEl = null; lbHistKey = ''; histLoaded = ''; }
-  if (S.view !== 'trade') setDrawing(false);
+  if (S.view !== 'trade') xc('cancel');
   render(); window.scrollTo({ top: 0 });
   if (S.view === 'trade' && prev !== 'trade' && S.user) loadBars();
   if (S.view === 'markets' && S.user) loadSparks();
   if (S.view === 'leaderboard' && configured) loadBoard();
   if (configured) pollQuotes();
+  if (linked) selectSymbol(linked);
 }
 window.addEventListener('hashchange', () => {
   if (takeJoinHash()) { if (S.user) { openJoin(S.pendingJoin); S.pendingJoin = ''; } show('contests'); return; }
@@ -1741,10 +1800,24 @@ function render() {
     else if (S.view === 'portfolio') renderPortfolio();
     else if (S.view === 'leaderboard') renderLeaderboard();
     else if (S.view === 'settings') renderSettings();
+    else if (EXT.views[S.view]) EXT.views[S.view]($('#v-' + S.view));
     else renderContests();
+    for (const f of EXT.onRender) { try { f(S.view); } catch (e) { console.error(e); } }
     S.flash.clear();
   });
 }
+
+/* ---------- Interface for the other script files ---------- */
+window.TP = {
+  S, EXT, h, $, $$, sb, CFG, FN, store, market, render, go, show, qv, toast, fillEl, empty, skeleton, confirmBtn,
+  pnum, pfmt, usd, usd0, intf, fmtPct, fmtSigned, fmtDate, fmtShort, fmtLong, fmtDT, fmtTime, ago, tone, etToday, etDay, pDate,
+  kindOf, optParts, symLabel, symTag, qtyText, SYM_RE, OPT_RE, cssv, chartBase, applyChartTheme, volColor,
+  selectSymbol, setRange, setCtype, setDock, setOtype, drawChart, drawMarks, loadBars, renderTicket, renderDock, renderToolbar, openAlerts, pollQuotes,
+  myPortfolio, activeContest, setActive, summary, holdingRows, loadActivePortfolio, loadBoard, loadContests, loadMine, loadProfile, status, verbs, orderTypeText,
+  newsList, earningsTable, perfHistory, LWC, INTRADAY, toTime, etSeconds, setQuote, liveCandle, renderOhlc, compact, loadNames, panelChart, maxQty, wlRow, showTerm, GLX,
+  get chart() { return chart; }, get cSeries() { return cSeries; }, get lSeries() { return lSeries; }, get vSeries() { return vSeries; },
+  get configured() { return configured; },
+};
 
 /* ---------- Boot ---------- */
 (function initForm() {
@@ -1754,7 +1827,8 @@ function render() {
 })();
 setAuthMode('in');
 takeJoinHash();
-{ const [b, sub, term] = location.hash.slice(1).split('/'); S.view = VIEWS.includes(b) ? b : 'markets'; if (b === 'settings') { S.setTab = sub || 'account'; S.termFocus = term || ''; } }
+{ const [b, sub, term] = location.hash.slice(1).split('/'); S.view = VIEWS.includes(b) ? b : 'markets'; if (b === 'settings') { S.setTab = sub || 'account'; S.termFocus = term || ''; } else { S.sub = sub || ''; S.sub2 = term || ''; }
+  if (b === 'trade' && sub && SYM_RE.test(decodeURIComponent(sub).toUpperCase())) { S.sym = decodeURIComponent(sub).toUpperCase(); S.sub = ''; } }
 if (S.pendingJoin) $('#auth-lede').textContent = 'Log in or create an account to join the contest you were invited to.';
 VIEWS.forEach(x => $('#v-' + x).hidden = x !== S.view);
 if (!configured) { $('#boot').textContent = 'This copy of Tradepit isn’t connected to its database yet.'; }
@@ -1772,6 +1846,7 @@ else {
     if (changed) setTimeout(async () => {
       accountSig = ''; contestSig = ''; notifInit = false; notifMax = 0; S.final = new Map(); lbHistKey = ''; lbHistEl = null; histLoaded = '';
       await loadProfile(); S.loaded.mine = false; await loadMine(); loadBoard(); loadExtras(); render(); pollQuotes();
+      for (const f of EXT.onUser) { try { f(S.user); } catch (e) { console.error(e); } }
       if (S.user && S.pendingJoin) { openJoin(S.pendingJoin); S.pendingJoin = ''; }
     }, 0);
   });

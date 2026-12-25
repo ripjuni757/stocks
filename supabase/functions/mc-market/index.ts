@@ -559,6 +559,41 @@ async function optionsChain(underlying: string, expiration: string | null) {
   return body;
 }
 
+// ---------- Chart markers: earnings, dividends and splits over five years, cached 12 hours ----------
+const eventsCache = new Map<string, { at: number; body: unknown }>();
+async function events(symbol: string) {
+  const hit = eventsCache.get(symbol);
+  if (hit && Date.now() - hit.at < 12 * 3600e3) return hit.body;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const start = new Date(Date.now() - 5 * 366 * 864e5).toISOString().slice(0, 10);
+  // deno-lint-ignore no-explicit-any
+  const acts: any = { cash_dividends: [], forward_splits: [], reverse_splits: [], stock_dividends: [] };
+  let token = "";
+  for (let page = 0; page < 4; page++) {
+    const res = await alpaca(DATA, `/v1/corporate-actions?symbols=${encodeURIComponent(symbol)}&types=cash_dividend,forward_split,reverse_split,stock_dividend&start=${start}&end=${today}&limit=1000${token ? "&page_token=" + token : ""}`).catch(() => null);
+    const ca = res?.corporate_actions ?? {};
+    for (const k of Object.keys(acts)) acts[k].push(...(ca[k] ?? []));
+    token = res?.next_page_token ?? "";
+    if (!token) break;
+  }
+  const { data: earn } = await admin.from("mc_earnings").select("report_date,time,eps_actual,eps_forecast,surprise_pct").eq("symbol", symbol).gte("report_date", start).order("report_date");
+  const an = await analyst(symbol).catch(() => null);
+  const seen = new Set<string>();
+  const earnings = [...(earn ?? []).map((e) => ({ date: String(e.report_date), time: e.time, eps: e.eps_actual == null ? null : Number(e.eps_actual), estimate: e.eps_forecast == null ? null : Number(e.eps_forecast), surprise_pct: e.surprise_pct == null ? null : Number(e.surprise_pct) })),
+    // deno-lint-ignore no-explicit-any
+    ...((an?.history ?? []) as any[]).filter((x) => x.date).map((x) => ({ date: String(x.date), time: null, eps: x.eps, estimate: x.estimate, surprise_pct: x.surprise_pct }))]
+    .filter((e) => !seen.has(e.date.slice(0, 7)) && seen.add(e.date.slice(0, 7))).sort((a, b) => a.date.localeCompare(b.date));
+  const body = {
+    symbol, earnings,
+    // deno-lint-ignore no-explicit-any
+    dividends: (acts.cash_dividends as any[]).filter((d) => !d.foreign).map((d) => ({ date: d.ex_date, rate: num(d.rate), special: !!d.special })).sort((a, b) => a.date.localeCompare(b.date)),
+    // deno-lint-ignore no-explicit-any
+    splits: [...acts.forward_splits, ...acts.reverse_splits, ...acts.stock_dividends.map((x: any) => ({ ...x, stock_dividend: true }))].map((x: any) => ({ date: x.ex_date, new_rate: num(x.new_rate) ?? (x.rate ? 1 + Number(x.rate) : null), old_rate: num(x.old_rate) ?? 1, stock_dividend: !!x.stock_dividend })).sort((a, b) => a.date.localeCompare(b.date)),
+  };
+  eventsCache.set(symbol, { at: Date.now(), body });
+  return body;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const url = new URL(req.url);
@@ -584,6 +619,11 @@ Deno.serve(async (req) => {
       const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
       if (!STOCK.test(symbol)) return json({ error: "Unknown symbol." }, 400);
       return json(await company(symbol), 200, "public, max-age=3600");
+    }
+    if (op === "events") {
+      const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
+      if (!STOCK.test(symbol)) return json({ symbol, earnings: [], dividends: [], splits: [] });
+      return json(await events(symbol), 200, "public, max-age=3600");
     }
     if (op === "options") {
       const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
