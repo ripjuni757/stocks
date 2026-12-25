@@ -1,5 +1,7 @@
 // Places a market order for the signed-in player at the live Alpaca price.
-// POST { portfolio_id, symbol, side: "buy"|"sell"|"short"|"cover", qty }
+// POST { portfolio_id, symbol, side: "buy"|"sell"|"short"|"cover", qty, note? }
+//   stocks: whole shares, market hours; options (OCC symbols): qty in shares (100 per contract), market hours;
+//   crypto (BTC/USD): fractional, any time.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const DATA = "https://data.alpaca.markets";
@@ -34,36 +36,46 @@ Deno.serve(async (req) => {
   const user = auth?.user;
   if (!user) return json({ error: "Sign in to trade." }, 401);
 
-  let body: { portfolio_id?: string; symbol?: string; side?: string; qty?: number };
+  let body: { portfolio_id?: string; symbol?: string; side?: string; qty?: number; note?: string };
   try { body = await req.json(); } catch { return json({ error: "Invalid order." }, 400); }
   const symbol = String(body.symbol ?? "").toUpperCase().trim();
   const side = String(body.side ?? "");
   const qty = Number(body.qty);
-  if (!/^[A-Z][A-Z0-9.]{0,9}$/.test(symbol)) return json({ error: "Unknown symbol." }, 400);
+  const kind = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) ? "option" : /^[A-Z]{2,6}\/USD$/.test(symbol) ? "crypto" : "stock";
+  if (kind === "stock" && !/^[A-Z][A-Z0-9.]{0,9}$/.test(symbol)) return json({ error: "Unknown symbol." }, 400);
   if (!["buy", "sell", "short", "cover"].includes(side)) return json({ error: "Unknown order type." }, 400);
-  if (!Number.isInteger(qty) || qty <= 0) return json({ error: "Enter a whole number of shares." }, 400);
+  if (!Number.isFinite(qty) || qty <= 0) return json({ error: "Enter a quantity above 0." }, 400);
+  if (kind !== "crypto" && !Number.isInteger(qty)) return json({ error: "Enter a whole number of shares." }, 400);
+  if (kind === "option" && qty % 100 !== 0) return json({ error: "Options trade in whole contracts (100 shares each)." }, 400);
+  const note = typeof body.note === "string" ? body.note.slice(0, 500) : null;
   if (!KEY || !SECRET) return json({ error: "Market data isn't connected yet, so orders can't be priced." }, 503);
 
-  const { data: listed } = await admin.from("mc_symbols").select("symbol,tradable").eq("symbol", symbol).maybeSingle();
-  const { count } = await admin.from("mc_symbols").select("symbol", { count: "exact", head: true });
-  if ((count ?? 0) > 0 && (!listed || !listed.tradable)) return json({ error: `${symbol} isn't a tradable US stock.` }, 400);
+  const { data: orderable } = await admin.rpc("mc_orderable", { p_symbol: symbol });
+  if (!orderable) return json({ error: kind === "option" ? `${symbol} isn't an active option on a listed stock.` : `${symbol} isn't tradable in Tradepit.` }, 400);
 
-  if (!ALLOW_CLOSED) {
+  if (!ALLOW_CLOSED && kind !== "crypto") {
     const clock = await fetch(`${TRADING}/v2/clock`, { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (clock && clock.is_open === false) {
       return json({ error: "The market is closed. Orders fill during regular hours, 9:30 a.m. to 4:00 p.m. ET on trading days.", next_open: clock.next_open }, 409);
     }
   }
 
-  const snapRes = await fetch(`${DATA}/v2/stocks/${encodeURIComponent(symbol)}/snapshot?feed=${FEED}`, { headers });
+  const snapUrl = kind === "option" ? `${DATA}/v1beta1/options/snapshots?symbols=${encodeURIComponent(symbol)}&feed=indicative`
+    : kind === "crypto" ? `${DATA}/v1beta3/crypto/us/snapshots?symbols=${encodeURIComponent(symbol)}`
+    : `${DATA}/v2/stocks/${encodeURIComponent(symbol)}/snapshot?feed=${FEED}`;
+  const snapRes = await fetch(snapUrl, { headers });
   if (!snapRes.ok) return json({ error: `Couldn't get a live price for ${symbol}. Try again in a moment.` }, 502);
-  const s = await snapRes.json();
+  const raw = await snapRes.json();
+  const s = kind === "stock" ? raw : raw?.snapshots?.[symbol];
+  if (!s) return json({ error: `No live price for ${symbol} right now.` }, 502);
   const trade = num(s?.latestTrade?.p);
   const tradeAge = s?.latestTrade?.t ? Date.now() - Date.parse(s.latestTrade.t) : Infinity;
   const bid = num(s?.latestQuote?.bp), ask = num(s?.latestQuote?.ap);
   const mid = bid && ask && ask >= bid ? (bid + ask) / 2 : null;
-  // Prefer the last trade; if it is older than 10 minutes, use the current bid/ask midpoint.
-  const price = trade && (tradeAge < 10 * 60e3 || !mid) ? trade : (mid ?? trade);
+  // Stocks and crypto: the last trade, or the bid/ask midpoint if the trade is older than 10 minutes.
+  // Options: buyers pay the ask and sellers get the bid when there is a quote, like a real market order.
+  let price = trade && (tradeAge < 10 * 60e3 || !mid) ? trade : (mid ?? trade);
+  if (kind === "option" && bid !== null && ask) price = side === "buy" || side === "cover" ? ask : (bid || mid);
   if (!price) return json({ error: `No live price for ${symbol} right now.` }, 502);
   const rounded = Math.round(price * 10000) / 10000;
 
@@ -76,7 +88,7 @@ Deno.serve(async (req) => {
   }
 
   const { data, error } = await admin.rpc("mc_execute_trade", {
-    p_user: user.id, p_portfolio: body.portfolio_id, p_symbol: symbol, p_side: side, p_qty: qty, p_price: rounded,
+    p_user: user.id, p_portfolio: body.portfolio_id, p_symbol: symbol, p_side: side, p_qty: qty, p_price: rounded, p_note: note,
   });
   if (error) return json({ error: error.message }, 400);
   return json({ ok: true, fill: data });

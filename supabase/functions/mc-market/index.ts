@@ -4,10 +4,13 @@
 //   GET ?op=news&symbols=AAPL,TSLA&limit=12  recent headlines (no symbols: market news)
 //   GET ?op=profile&symbol=AAPL        company overview: price stats, valuation (SEC filings), earnings history and
 //                                      analyst estimates (Nasdaq), dividends, beta
-//   GET ?op=features                   which optional features are configured (email alerts)
+//   GET ?op=features                   which optional features are configured (email alerts, Finnhub)
+//   GET ?op=company&symbol=AAPL        company profile and recent SEC filings, insider trades (SEC Form 4)
+//   GET ?op=options&symbol=AAPL[&expiration=YYYY-MM-DD]  options chain (Alpaca indicative feed)
 //   Market clock, movers and most-active lists are written to mc_market_state by mc-cron.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { buildQuotes, type Clock } from "./quotes.ts";
+import { ANY_SYMBOL, cryptoQuotes, kindOf, optionParts, optionQuotes, sectorForSic, titleCase } from "./assets.ts";
 
 const DATA = "https://data.alpaca.markets";
 const KEY = Deno.env.get("ALPACA_KEY_ID") ?? "";
@@ -35,12 +38,21 @@ async function alpaca(base: string, path: string) {
   return r.json();
 }
 
-const SYM = /^[A-Z][A-Z0-9.]{0,9}$/;
+const SYM = ANY_SYMBOL;
+const STOCK = /^[A-Z][A-Z0-9.]{0,9}$/;
+const TRADING = Deno.env.get("ALPACA_TRADING_URL") ?? "https://paper-api.alpaca.markets";
+const FINNHUB = Deno.env.get("FINNHUB_API_KEY") ?? "";
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 async function fetchSnapshots(symbols: string[]) {
   const { data: st } = await admin.from("mc_market_state").select("clock").eq("id", 1).maybeSingle();
-  const rows = await buildQuotes(symbols, (st?.clock ?? null) as Clock, (path) => alpaca(DATA, path));
+  const get = (path: string) => alpaca(DATA, path);
+  const stocks = symbols.filter((x) => kindOf(x) === "stock"), opts = symbols.filter((x) => kindOf(x) === "option"), cr = symbols.filter((x) => kindOf(x) === "crypto");
+  const rows = [
+    ...(stocks.length ? await buildQuotes(stocks, (st?.clock ?? null) as Clock, get) : []),
+    ...(opts.length ? await optionQuotes(opts, get).catch(() => []) : []),
+    ...(cr.length ? await cryptoQuotes(cr, get).catch(() => []) : []),
+  ];
   if (rows.length) await admin.from("mc_quotes").upsert(rows);
   return rows;
 }
@@ -70,7 +82,21 @@ const RANGES: Record<string, { tf: string; days: number }> = {
   "1D": { tf: "5Min", days: 5 }, "5D": { tf: "15Min", days: 9 }, "1W": { tf: "30Min", days: 8 }, "1M": { tf: "1Hour", days: 32 },
   "3M": { tf: "1Day", days: 95 }, "1Y": { tf: "1Day", days: 366 }, "5Y": { tf: "1Week", days: 1830 },
 };
+// Crypto trades around the clock and options have their own bar endpoints.
+async function otherBars(symbol: string, range: string, kind: string) {
+  const cfg = RANGES[range] ?? RANGES["1M"];
+  const start = new Date(Date.now() - (kind === "crypto" && range === "1D" ? 1 : cfg.days) * 864e5).toISOString();
+  const base = kind === "crypto" ? "/v1beta3/crypto/us/bars" : "/v1beta1/options/bars";
+  const out: Bar[] = []; let token = "";
+  for (let page = 0; page < 6; page++) {
+    const res = await alpaca(DATA, `${base}?symbols=${encodeURIComponent(symbol)}&timeframe=${cfg.tf}&start=${start}&limit=10000&sort=asc${token ? `&page_token=${token}` : ""}`);
+    for (const b of (res?.bars ?? {})[symbol] ?? []) if (num(b?.c)) out.push({ t: b.t, o: num(b.o) ?? b.c, h: num(b.h) ?? b.c, l: num(b.l) ?? b.c, c: b.c, v: num(b.v) ?? 0 });
+    token = res?.next_page_token ?? ""; if (!token) break;
+  }
+  return out;
+}
 async function bars(symbol: string, range: string) {
+  if (kindOf(symbol) !== "stock") return otherBars(symbol, range, kindOf(symbol));
   const cfg = RANGES[range] ?? RANGES["1M"];
   const start = new Date(Date.now() - cfg.days * 864e5).toISOString();
   // Free plans may read consolidated (SIP) history older than 15 minutes; fall back to IEX if refused.
@@ -252,7 +278,16 @@ async function fundamentals(symbol: string) {
       const rev = revs.map((r) => ttmPair(r)).filter((p) => p.now).sort((a, b) => b.now!.end.localeCompare(a.now!.end))[0];
       const inc = ttmPair(ni);
       const equity = latestInstant(eq) ?? latestInstant(eq2);
+      // Quarterly EPS (3-month periods; the fourth quarter is the year minus the first nine months).
+      const qList = dedupe(epsD.length ? epsD : epsB);
+      const quarters = qList.filter((f) => days(f) > 80 && days(f) < 100).map((f) => ({ end: f.end, eps: f.val }));
+      for (const fy of qList.filter((f) => days(f) > 350 && days(f) < 380)) {
+        const nine = qList.find((f) => f.end !== fy.end && near(f.start!, Date.parse(fy.start!), 10) && days(f) > 260 && days(f) < 290);
+        if (nine && !quarters.some((q) => near(q.end, Date.parse(fy.end), 10))) quarters.push({ end: fy.end, eps: Math.round((fy.val - nine.val) * 100) / 100 });
+      }
+      quarters.sort((a, b) => b.end.localeCompare(a.end));
       row.extra = {
+        eps_quarters: quarters.slice(0, 8),
         eps_prev_ttm: eps.prev && fresh(eps.now?.end) ? eps.prev.val : null,
         revenue_ttm: rev?.now && fresh(rev.now.end) ? rev.now.val : null, revenue_prev_ttm: rev?.prev?.val ?? null, revenue_as_of: rev?.now?.end ?? null,
         net_income_ttm: inc.now && fresh(inc.now.end) ? inc.now.val : null, net_income_prev_ttm: inc.prev?.val ?? null,
@@ -291,9 +326,21 @@ async function analyst(symbol: string) {
   const rows = (x: any) => Array.isArray(x?.rows) ? x.rows : [];
   // deno-lint-ignore no-explicit-any
   const divList = ((divs?.corporate_actions?.cash_dividends ?? []) as any[]).filter((d) => d.ex_date >= yearAgo && d.ex_date <= today && !d.foreign);
-  const data = {
+  // Nasdaq blocks some cloud servers; Finnhub (free key) is the fallback for past results and analyst ratings.
+  // deno-lint-ignore no-explicit-any
+  let fhHistory: any[] = [], recs: any = null;
+  if (!rows(sur?.earningsSurpriseTable).length && FINNHUB) {
+    const fh = async (p: string) => { try { const r = await fetch(`https://finnhub.io/api/v1${p}&token=${encodeURIComponent(FINNHUB)}`, { signal: AbortSignal.timeout(8000) }); return r.ok ? r.json() : null; } catch { return null; } };
+    const [ern, rec] = await Promise.all([fh(`/stock/earnings?symbol=${encodeURIComponent(symbol)}&limit=8`), fh(`/stock/recommendation?symbol=${encodeURIComponent(symbol)}`)]);
     // deno-lint-ignore no-explicit-any
-    history: rows(sur?.earningsSurpriseTable).slice(0, 8).map((r: any) => ({ quarter: String(r.fiscalQtrEnd ?? ""), date: mdyIso(r.dateReported), eps: n(r.eps), estimate: n(r.consensusForecast), surprise_pct: n(r.percentageSurprise) })),
+    fhHistory = (Array.isArray(ern) ? ern : []).map((e: any) => ({ quarter: e.period ? new Date(e.period + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", year: "numeric" }) : "", date: null, eps: num(e.actual), estimate: num(e.estimate), surprise_pct: num(e.surprisePercent) }));
+    recs = Array.isArray(rec) && rec[0] ? rec[0] : null;
+  }
+  const data = {
+    recommendation: recs ? { period: recs.period, strong_buy: recs.strongBuy, buy: recs.buy, hold: recs.hold, sell: recs.sell, strong_sell: recs.strongSell } : null,
+    source: rows(sur?.earningsSurpriseTable).length ? "nasdaq" : fhHistory.length ? "finnhub" : "none",
+    // deno-lint-ignore no-explicit-any
+    history: fhHistory.length ? fhHistory : rows(sur?.earningsSurpriseTable).slice(0, 8).map((r: any) => ({ quarter: String(r.fiscalQtrEnd ?? ""), date: mdyIso(r.dateReported), eps: n(r.eps), estimate: n(r.consensusForecast), surprise_pct: n(r.percentageSurprise) })),
     // deno-lint-ignore no-explicit-any
     quarterly: rows(fc?.quarterlyForecast).slice(0, 4).map((r: any) => ({ period: String(r.fiscalEnd ?? ""), eps: n(r.consensusEPSForecast), high: n(r.highEPSForecast), low: n(r.lowEPSForecast), analysts: n(r.noOfEstimates), up: n(r.up), down: n(r.down) })),
     // deno-lint-ignore no-explicit-any
@@ -304,6 +351,12 @@ async function analyst(symbol: string) {
     // deno-lint-ignore no-explicit-any
     dividends: divList.map((d: any) => ({ ex_date: d.ex_date, rate: num(d.rate), special: !!d.special })).sort((a: any, b: any) => b.ex_date.localeCompare(a.ex_date)),
   };
+  // If every source came back empty (for example a temporary block), keep older results instead of erasing them.
+  if (cached && !data.history.length && cached.data?.history?.length) {
+    const merged = { ...cached.data, dividends: data.dividends };
+    await admin.from("mc_analyst").upsert({ symbol, data: merged, updated_at: new Date().toISOString() });
+    return merged;
+  }
   await admin.from("mc_analyst").upsert({ symbol, data, updated_at: new Date().toISOString() });
   return data;
 }
@@ -350,12 +403,13 @@ async function profile(symbol: string) {
   const ytdBase = [...daily].reverse().find((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4) < year)?.c ?? null;
   const recent = daily.slice(-30);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const isStock = kindOf(symbol) === "stock";
   const [fund, nextE, lastE, an, beta] = await Promise.all([
-    fundamentals(symbol).catch(() => null),
+    isStock ? fundamentals(symbol).catch(() => null) : null,
     admin.from("mc_earnings").select("*").eq("symbol", symbol).gte("report_date", today).order("report_date").limit(1).then((r) => r.data?.[0] ?? null),
     admin.from("mc_earnings").select("*").eq("symbol", symbol).not("eps_actual", "is", null).lte("report_date", today).order("report_date", { ascending: false }).limit(1).then((r) => r.data?.[0] ?? null),
-    analyst(symbol).catch(() => null),
-    betaOf(daily).catch(() => null),
+    isStock ? analyst(symbol).catch(() => null) : null,
+    isStock ? betaOf(daily).catch(() => null) : null,
   ]);
   const shares = num(Number(fund?.shares_out)) || null, eps = fund?.eps_ttm == null ? null : Number(fund.eps_ttm);
   const marketCapFallback = Number(nextE?.market_cap ?? lastE?.market_cap) || null;
@@ -378,7 +432,9 @@ async function profile(symbol: string) {
     revenue_ttm: x.revenue_ttm ?? null, revenue_prev_ttm: x.revenue_prev_ttm ?? null, revenue_as_of: x.revenue_as_of ?? null,
     net_income_ttm: x.net_income_ttm ?? null, net_income_prev_ttm: x.net_income_prev_ttm ?? null,
     equity: x.equity ?? null, equity_as_of: x.equity_as_of ?? null,
-    sec_filer: !!fund?.cik,
+    sec_filer: !!fund?.cik, kind: kindOf(symbol),
+    eps_quarters: (x as Record<string, unknown>).eps_quarters ?? [],
+    recommendation: an?.recommendation ?? null, analyst_source: an?.source ?? null,
     next_earnings: pick(nextE), last_earnings: pick(lastE),
     latest_report: latest, history: hist,
     forecast_quarterly: an?.quarterly ?? [], forecast_yearly: an?.yearly ?? [],
@@ -393,6 +449,110 @@ async function profile(symbol: string) {
     as_of: daily[daily.length - 1]?.t ?? null,
   };
   profileCache.set(symbol, { at: Date.now(), body });
+  return body;
+}
+
+// ---------- Company profile, filings and insider trades (SEC EDGAR, cached 12 hours) ----------
+const FORM4_CODES: Record<string, string> = { P: "Bought", S: "Sold", A: "Award", M: "Option exercise", F: "Tax withholding", G: "Gift", D: "Returned to company", C: "Conversion", X: "Option exercise", J: "Other" };
+const tag = (xml: string, name: string) => { const m = new RegExp(`<${name}>(?:\\s*<value>([^<]*)</value>|([^<]*))`, "i").exec(xml); const v = m ? (m[1] ?? m[2] ?? "").trim() : ""; return v || null; };
+async function company(symbol: string) {
+  const { data: cached } = await admin.from("mc_company_cache").select("*").eq("symbol", symbol).maybeSingle();
+  if (cached && Date.now() - Date.parse(cached.updated_at) < 12 * 3600e3) return cached.data;
+  const { data: u } = await admin.from("mc_universe").select("*").eq("symbol", symbol).maybeSingle();
+  const { data: map } = await admin.from("mc_sec_ciks").select("cik,title").eq("ticker", symbol).maybeSingle();
+  const cik = map?.cik ?? u?.cik ?? null;
+  const out: Record<string, unknown> = { symbol, name: u?.name ?? map?.title ?? "", sector: u?.sector ?? null, industry: u?.industry ?? null,
+    city: u?.city ?? null, state: u?.state ?? null, website: u?.website ?? null, exchange: u?.exchange ?? null, kind: u?.kind ?? null, cik,
+    filings: [], insiders: [], former_names: [], fiscal_year_end: null };
+  if (cik) {
+    const H = { "User-Agent": SEC_UA, "Accept": "application/json" };
+    try {
+      const r = await fetch(`https://data.sec.gov/submissions/CIK${String(cik).padStart(10, "0")}.json`, { headers: H, signal: AbortSignal.timeout(12000) });
+      if (r.ok) {
+        const j = await r.json();
+        const sic = Number(j?.sic) || null;
+        out.sector = out.sector ?? sectorForSic(sic); out.industry = out.industry ?? (j?.sicDescription ? titleCase(j.sicDescription) : null);
+        out.city = out.city ?? (j?.addresses?.business?.city ? titleCase(j.addresses.business.city) : null); out.state = out.state ?? j?.addresses?.business?.stateOrCountry ?? null;
+        out.website = out.website ?? (/^https?:\/\//.test(String(j?.website ?? "")) ? j.website : null);
+        out.fiscal_year_end = j?.fiscalYearEnd ?? null; out.entity_name = j?.name ?? null;
+        // deno-lint-ignore no-explicit-any
+        out.former_names = (j?.formerNames ?? []).slice(0, 3).map((f: any) => ({ name: f.name, to: String(f.to ?? "").slice(0, 10) }));
+        const rec = j?.filings?.recent ?? {};
+        const n = Math.min((rec.form ?? []).length, 400);
+        const filings = [], form4: { accn: string; doc: string; date: string }[] = [];
+        for (let i = 0; i < n; i++) {
+          const form = rec.form[i], accn = String(rec.accessionNumber[i]), doc = String(rec.primaryDocument[i] ?? ""), date = rec.filingDate[i];
+          const url = `https://www.sec.gov/Archives/edgar/data/${cik}/${accn.replace(/-/g, "")}/${doc}`;
+          if (["10-K", "10-Q", "8-K", "DEF 14A", "S-1", "20-F", "6-K"].includes(form) && filings.length < 8) filings.push({ form, date, url, description: String(rec.primaryDocDescription?.[i] ?? "") });
+          if (form === "4" && form4.length < 12) form4.push({ accn, doc, date });
+        }
+        out.filings = filings;
+        // Insider trades: read each Form 4's XML (the raw file sits next to the rendered one).
+        const insiders: Record<string, unknown>[] = [];
+        for (const f of form4) {
+          const raw = f.doc.replace(/^xsl[^/]+\//, "");
+          try {
+            const x = await fetch(`https://www.sec.gov/Archives/edgar/data/${cik}/${f.accn.replace(/-/g, "")}/${raw}`, { headers: { "User-Agent": SEC_UA }, signal: AbortSignal.timeout(8000) });
+            if (!x.ok) continue;
+            const xml = await x.text();
+            const who = tag(xml, "rptOwnerName") ?? "Insider";
+            const title = tag(xml, "officerTitle") ?? (/<isDirector>\s*(1|true)/i.test(xml) ? "Director" : /<isTenPercentOwner>\s*(1|true)/i.test(xml) ? "10% owner" : "");
+            for (const block of xml.match(/<nonDerivativeTransaction>[\s\S]*?<\/nonDerivativeTransaction>/gi) ?? []) {
+              const code = (/<transactionCode>\s*([A-Z])\s*<\/transactionCode>/i.exec(block) ?? [])[1] ?? "";
+              const shares = Number(tag(block, "transactionShares")), price = Number(tag(block, "transactionPricePerShare"));
+              const ad = tag(block, "transactionAcquiredDisposedCode");
+              insiders.push({ date: tag(block, "transactionDate") ?? f.date, filed: f.date, who: titleCase(who), title, code, action: FORM4_CODES[code] ?? code,
+                shares: Number.isFinite(shares) ? shares : null, price: Number.isFinite(price) && price > 0 ? price : null, direction: ad === "A" ? "in" : ad === "D" ? "out" : null,
+                owned_after: Number(tag(block, "sharesOwnedFollowingTransaction")) || null,
+                url: `https://www.sec.gov/Archives/edgar/data/${cik}/${f.accn.replace(/-/g, "")}/${f.doc}` });
+            }
+          } catch { /* skip this filing */ }
+          await new Promise((res) => setTimeout(res, 110));
+        }
+        out.insiders = insiders.sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 25);
+      }
+    } catch { if (cached) return cached.data; }
+  }
+  await admin.from("mc_company_cache").upsert({ symbol, data: out, updated_at: new Date().toISOString() });
+  return out;
+}
+
+// ---------- Options chain (Alpaca indicative feed; contracts list from the trading API) ----------
+const chainCache = new Map<string, { at: number; body: unknown }>();
+async function optionsChain(underlying: string, expiration: string | null) {
+  const key = underlying + "|" + (expiration ?? "");
+  const hit = chainCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.body;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  // Expiration dates (within ~1 year).
+  const exps = new Set<string>(); let token = "";
+  const until = new Date(Date.now() + 400 * DAY).toISOString().slice(0, 10);
+  for (let page = 0; page < 4; page++) {
+    const res = await alpaca(TRADING, `/v2/options/contracts?underlying_symbols=${encodeURIComponent(underlying)}&status=active&expiration_date_gte=${today}&expiration_date_lte=${until}&limit=10000${token ? `&page_token=${token}` : ""}`);
+    for (const c of res?.option_contracts ?? []) exps.add(c.expiration_date);
+    token = res?.next_page_token ?? ""; if (!token) break;
+  }
+  const expirations = [...exps].sort();
+  const exp = expiration && expirations.includes(expiration) ? expiration : expirations.find((d) => d >= today) ?? null;
+  // deno-lint-ignore no-explicit-any
+  const contracts: any[] = [];
+  if (exp) {
+    let tk = "";
+    for (let page = 0; page < 5; page++) {
+      const res = await alpaca(DATA, `/v1beta1/options/snapshots/${encodeURIComponent(underlying)}?feed=indicative&expiration_date=${exp}&limit=1000${tk ? `&page_token=${tk}` : ""}`);
+      for (const [sym, sn] of Object.entries((res?.snapshots ?? {}) as Record<string, Record<string, Record<string, number>>>)) {
+        const p = optionParts(sym); if (!p) continue;
+        const bid = num(sn.latestQuote?.bp), ask = num(sn.latestQuote?.ap);
+        contracts.push({ symbol: sym, type: p.type, strike: p.strike, bid, ask, mid: bid !== null && ask ? Math.round((bid + ask) / 2 * 100) / 100 : null,
+          last: num(sn.latestTrade?.p), volume: num(sn.dailyBar?.v), change: sn.prevDailyBar?.c && sn.dailyBar?.c ? sn.dailyBar.c / sn.prevDailyBar.c - 1 : null,
+          iv: num((sn as Record<string, unknown>).impliedVolatility as number), delta: num(sn.greeks?.delta), theta: num(sn.greeks?.theta) });
+      }
+      tk = res?.next_page_token ?? ""; if (!tk) break;
+    }
+  }
+  contracts.sort((a, b) => a.strike - b.strike);
+  const body = { underlying, expirations, expiration: exp, contracts, note: "Indicative prices from Alpaca's free options feed (delayed; not the full options market)." };
+  chainCache.set(key, { at: Date.now(), body });
   return body;
 }
 
@@ -416,7 +576,18 @@ Deno.serve(async (req) => {
       if (!SYM.test(symbol)) return json({ error: "Unknown symbol." }, 400);
       return json(await profile(symbol), 200, "public, max-age=600");
     }
-    if (op === "features") return json({ email: !!((Deno.env.get("BREVO_API_KEY") || Deno.env.get("RESEND_API_KEY")) && Deno.env.get("EMAIL_FROM")) }, 200, "public, max-age=300");
+    if (op === "features") return json({ email: !!((Deno.env.get("BREVO_API_KEY") || Deno.env.get("RESEND_API_KEY")) && Deno.env.get("EMAIL_FROM")), finnhub: !!FINNHUB }, 200, "public, max-age=300");
+    if (op === "company") {
+      const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
+      if (!STOCK.test(symbol)) return json({ error: "Unknown symbol." }, 400);
+      return json(await company(symbol), 200, "public, max-age=3600");
+    }
+    if (op === "options") {
+      const symbol = (url.searchParams.get("symbol") ?? "").toUpperCase();
+      if (!STOCK.test(symbol)) return json({ error: "Unknown symbol." }, 400);
+      const exp = url.searchParams.get("expiration");
+      return json(await optionsChain(symbol, exp && /^\d{4}-\d{2}-\d{2}$/.test(exp) ? exp : null), 200, "public, max-age=60");
+    }
     if (op === "news") {
       const symbols = [...new Set((url.searchParams.get("symbols") ?? "").toUpperCase().split(",").map((s) => s.trim()).filter((s) => SYM.test(s)))].slice(0, 30);
       const limit = Math.max(1, Math.min(30, Number(url.searchParams.get("limit")) || 12));
