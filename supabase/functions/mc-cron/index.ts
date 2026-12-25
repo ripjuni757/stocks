@@ -202,7 +202,12 @@ async function earningsDay(date: string) {
   }
   return out;
 }
-const FINNHUB = Deno.env.get("FINNHUB_API_KEY") ?? "";
+// Finnhub key: any secret whose name mentions Finnhub (FINNHUB_API_KEY, FINNHUB_KEY, Finnihub_api_key, ...).
+const FINNHUB = (() => {
+  const env = Deno.env.toObject();
+  const names = Object.keys(env).filter((k) => /fin+i?hub/i.test(k)).sort((a, b) => (b.toUpperCase() === "FINNHUB_API_KEY" ? 1 : 0) - (a.toUpperCase() === "FINNHUB_API_KEY" ? 1 : 0));
+  return (names.map((k) => (env[k] ?? "").trim()).find(Boolean) ?? "");
+})();
 async function finnhub(path: string) {
   const r = await fetch(`https://finnhub.io/api/v1${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(FINNHUB)}`, { signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(`Finnhub ${r.status}`);

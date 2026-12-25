@@ -41,7 +41,12 @@ async function alpaca(base: string, path: string) {
 const SYM = ANY_SYMBOL;
 const STOCK = /^[A-Z][A-Z0-9.]{0,9}$/;
 const TRADING = Deno.env.get("ALPACA_TRADING_URL") ?? "https://paper-api.alpaca.markets";
-const FINNHUB = Deno.env.get("FINNHUB_API_KEY") ?? "";
+// Finnhub key: any secret whose name mentions Finnhub (FINNHUB_API_KEY, FINNHUB_KEY, Finnihub_api_key, ...).
+const FINNHUB = (() => {
+  const env = Deno.env.toObject();
+  const names = Object.keys(env).filter((k) => /fin+i?hub/i.test(k)).sort((a, b) => (b.toUpperCase() === "FINNHUB_API_KEY" ? 1 : 0) - (a.toUpperCase() === "FINNHUB_API_KEY" ? 1 : 0));
+  return (names.map((k) => (env[k] ?? "").trim()).find(Boolean) ?? "");
+})();
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 async function fetchSnapshots(symbols: string[]) {
