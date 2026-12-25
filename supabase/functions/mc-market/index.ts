@@ -533,7 +533,10 @@ async function optionsChain(underlying: string, expiration: string | null) {
     token = res?.next_page_token ?? ""; if (!token) break;
   }
   const expirations = [...exps].sort();
-  const exp = expiration && expirations.includes(expiration) ? expiration : expirations.find((d) => d >= today) ?? null;
+  // After 4 p.m. ET today's contracts have expired, so the default is the next date.
+  const etNow = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", hour12: false }).format(new Date());
+  const firstLive = Number(etNow) % 24 >= 16 ? expirations.find((d) => d > today) : expirations.find((d) => d >= today);
+  const exp = expiration && expirations.includes(expiration) ? expiration : firstLive ?? null;
   // deno-lint-ignore no-explicit-any
   const contracts: any[] = [];
   if (exp) {
